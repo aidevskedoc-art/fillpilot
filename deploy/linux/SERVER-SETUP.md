@@ -14,7 +14,8 @@ the new server's address (step 6).
 
 | | |
 |---|---|
-| Server | 64-bit (x86_64) Linux with systemd and glibc 2.28 or newer: Ubuntu 20.04+, Debian 11+, RHEL / Rocky / Alma 8+. Suggested: 2 CPUs, 4 GB RAM (reading scanned bills is the heavy part), 1 GB free disk. Node.js is in the package — do not install it. |
+| Server | 64-bit (x86_64) Linux with systemd and glibc 2.28 or newer: Ubuntu 20.04+, Debian 11+, RHEL / Rocky / Alma 8+. Suggested: 2 CPUs, 4 GB RAM (reading scanned bills is the heavy part), 1 GB free disk. |
+| Node.js | Version 20 or newer (24 recommended), installed system-wide — `node --version`. A package built on GitHub carries its own and uses that instead. A Node.js installed with nvm in someone's home folder cannot be used by the service. |
 | OCR | Tesseract with English data, to read scanned bills: `sudo apt install tesseract-ocr tesseract-ocr-eng` (Ubuntu/Debian) or `sudo dnf install tesseract tesseract-langpack-eng` (RHEL family, EPEL may be needed). |
 | Database | The FillPilot database the current server uses. The database admin adds **this server's address** to `pg_hba.conf` for that database and user. |
 | Network | This server → PostgreSQL (5432). The team's PCs → this server, TCP **4100**. |
@@ -31,11 +32,15 @@ sudo nano /etc/fillpilot/fillpilot.env          # fill in the database values (b
 sudo systemctl start fillpilot
 ```
 
+To keep FillPilot with the server's other projects (for example in `/var/www`), give the folder:
+`sudo FILLPILOT_HOME=/var/www/fillpilot ./install.sh` — then read `/var/www/fillpilot` for `/opt/fillpilot` below.
+Running it from that folder itself installs it in place.
+
 `install.sh` puts everything in place and says what it did:
 
 | Where | What |
 |---|---|
-| `/opt/fillpilot` | the program (Node.js runtime, server, dashboard) |
+| `/opt/fillpilot` | the program (server and dashboard; `node/bin/node` is the Node.js it runs on) |
 | `/etc/fillpilot/fillpilot.env` | its settings, including the database password — `root:fillpilot`, mode 640 |
 | `/var/lib/fillpilot/storage` | PDFs uploaded in the dashboard's any-PDF mode (deleted after `RETENTION_DAYS`) |
 | service `fillpilot` | runs as the system user `fillpilot`, starts at boot, restarts if it stops |

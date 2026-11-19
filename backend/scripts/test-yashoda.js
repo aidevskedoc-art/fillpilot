@@ -42,8 +42,9 @@ check('invoice number: OCR zero → letter O', [repairInvoiceNo('IC06076856'), r
 // I ↔ 1 and O ↔ 0, both ways, by the place in each field (client report 2026-10-19: 78I/NIMS came out as 781).
 check('tariff code: the letter I after the digits stays I, 781 kept as the other reading', normalizeCode('78I/NIMS'), { code: '78I', tariff: 'NIMS', raw: '78I/NIMS', valid: true, alternatives: ['781'] });
 // Client report 2026-10-22: TSH 78I came out of OCR as a clean 781.
-check('tariff code: a clean 1 after 2–3 digits is kept, with I as the other reading', ['781/NIMS', '2121/COMM', '1431/NIMS', '71/NIMS'].map((c) => [normalizeCode(c).code, normalizeCode(c).alternatives ?? null]),
-  [['781', ['78I']], ['2121', ['212I']], ['1431', ['143I']], ['71', null]]);
+// …a NIMS code only: COMM codes are digits only (2121/COMM is never 212I — client's bill IP 133549, 2026-11-19).
+check('tariff code: a clean 1 after 2–3 digits is kept, with I as the other reading (NIMS only)', ['781/NIMS', '2121/COMM', '1431/NIMS', '71/NIMS'].map((c) => [normalizeCode(c).code, normalizeCode(c).alternatives ?? null]),
+  [['781', ['78I']], ['2121', null], ['1431', ['143I']], ['71', null]]);
 check('tariff code: a clean 1 after a letter prefix or 4+ digits — no other reading', ['R171/NIMS', 'RI 71/NIMS', 'N1001/NIMS', '10031/NIMS', '780/NIMS'].map((c) => [normalizeCode(c).code, normalizeCode(c).alternatives ?? null]),
   [['R171', null], ['R171', null], ['N1001', null], ['10031', null], ['780', null]]);
 check('tariff code: | ! l L there are a 1 or an I', ['78|/NIMS', '78!/NIMS', '78l/NIMS', '78L/NIMS'].map((c) => [normalizeCode(c).code, normalizeCode(c).alternatives]),
@@ -72,7 +73,17 @@ check('package codes on one line: split, the short ones take the letters of the 
   ['LB092+93+94', ['LB092', 'LB093', 'LB094']],
   ['LB092+RI030+31', ['LB092', 'RI030', 'RI031']],
 ]);
-check('combined codes that are not all package codes are not split', ['R171+171', 'LB092+9A', 'R171+171/NIMS', 'N1003+14A/NIMS'].map((c) => normalizeCode(c).parts ?? null), [null, null, null, null]);
+check('combined codes that are not all package codes are not split as package codes', ['R171+171', 'LB092+9A'].map((c) => normalizeCode(c).parts ?? null), [null, null]);
+// The client, 2026-11-19 (IP 133549): on a NIMS / COMM line each part is a code — "N1003+14A" is N1003 and 14A,
+// "N1003+02" is N1003 and N1002 (digits shorter than the first code's take its letters and leading digits).
+check('tariff codes on one line: each part a code', ['N1003+14A/NIMS', 'N1003+02/NIMS', 'R171+171/NIMS', '41A+42A/NIMS', '2121+22/COMM.'].map((c) => [normalizeCode(c).code, normalizeCode(c).parts ?? null]), [
+  ['N1003+14A', ['N1003', '14A']],
+  ['N1003+02', ['N1003', 'N1002']],
+  ['R171+171', ['R171', '171']],
+  ['41A+42A', ['41A', '42A']],
+  ['2121+22', ['2121', '2122']],
+]);
+check('a COMM code has no letter-I reading (2121/COMM is never 212I); a NIMS one keeps it', [normalizeCode('2121/COMM.').alternatives ?? null, normalizeCode('781/NIMS').alternatives ?? null], [null, ['78I']]);
 check('bill kind from its codes',[codeFamily(['41A/NIMS', '78I/NIMS', 'S5.1.17', 'N1003']), codeFamily(['CIOII', 'LB025', 'YSSH', 'CC008/NIMS']), codeFamily([])], ['nims', 'package', 'package']);
 check('numbers: look-alikes are digits', ['I31885', '13l885', '1318O5', '131885', '13188S'].map(repairNumber), ['131885', '131885', '131805', '131885', '13188S']);
 check('names: a 1 or 0 next to a letter is I or O', ['MR. CHANDRA KANTHA RAO NET1', 'SAR1KI VEDA', 'DR. R0Y', 'A KUMAR 2', 'G V'].map(repairName),
@@ -86,6 +97,35 @@ check('amount unreadable', parseAmount('1,5?5.0'), null);
 check('amount: lost decimal point', ['448 00', '448,00', '2,164 00', '6,42,066 38', '44800', '1,234'].map(parseAmount), [448, 448, 2164, 642066.38, null, null]);
 check('quantity', parseQuantity('15 Time(s) x 45.00'), { qty: 15, unit: 'Time', rate: 45 });
 check('quantity OCR-spoilt is not parsed (the bill reader then uses amount ÷ rate)', parseQuantity('2O Time(s) X 40.00').qty ?? null, null);
+{
+  // IP 133549 (2026-11-19): a long count runs into the code column, so the scan reads "X 300.00 HA006/NIMS" as one
+  // piece and the code landed in the value column; "N1003+14A/NIMS" is N1003 and 14A — a TGNPDCL row for each.
+  const L = (y, ...segs) => ({ y, h: 8, text: segs.map((s) => s[1]).join(' | '), segments: segs.map(([x0, text]) => ({ x0, x1: x0 + 50, text })) });
+  const bill = parseFinalBill([{ page: 1, width: 600, lines: [
+    L(800, [10, 'Name : MR. TEST'], [480, 'IP No: 133549']),
+    L(780, [10, '1. NEBULISATION']),
+    L(770, [50, 'NEBULISATION I (EACH TIME)'], [300, '86 Time(s) X 300.00 HA006/NIMS'], [510, '25,800.00']),
+    L(765, [370, 'Sub Total...'], [510, '25,800.00']),
+    L(760, [10, '2. RBS WITH GLUCOMETER']),
+    L(755, [50, 'RBS WITH GLUCOMETER'], [300, '111 Time(s) X 45. oo NIMS/IIE'], [510, '4,995.00']),
+    L(750, [370, 'Sub Total...'], [510, '4,995.00']),
+    L(745, [10, '3. LABORATORY']),
+    L(740, [50, 'POCT ABG ANALYSIS'], [420, 'N1003+14A/NIMS'], [510, '555.00']),
+    L(735, [50, 'POCT ABG ANALYSIS'], [420, 'N1003+14A/NIMS'], [510, '555.00']),
+    L(730, [370, 'Sub Total...'], [510, '1,110.00']),
+    L(725, [370, 'Grand Total...'], [510, '31,905.00']),
+  ] }]);
+  check('code read with the rate: split off the value — HA006/NIMS, NIMS/11E; the count still read; no problems', [
+    bill.sections.flatMap((s) => s.groups.flatMap((g) => g.items.map((i) => [i.code, i.tariff, i.qty, i.rate, i.amount]))), bill.issues,
+  ], [[['HA006', 'NIMS', 86, 300, 25800], ['11E', 'NIMS', 111, 45, 4995], ['N1003+14A', 'NIMS', 1, null, 555], ['N1003+14A', 'NIMS', 1, null, 555]], []]);
+  const rows = buildTgnpdclClaim({ final: bill }).tabs.investigations.items;
+  check('tgnpdcl: HA006 and 11E filled from their codes; N1003+14A a row per code, the line shared, marked to check', rows.map((r) => [r.code, r.tariff, r.qty, r.amountClaimed, r.manual, r.review]), [
+    ['HA006', 'NIMS', 86, 25800, false, false],
+    ['11E', 'NIMS', 111, 4995, false, false],
+    ['N1003', 'NIMS', 2, 555, false, true],
+    ['14A', 'NIMS', 2, 555, false, true],
+  ]);
+}
 {
   // A final-bill page built by hand: the count "20" read as "2O" — the units must not quietly become 1.
   const L = (y, ...segs) => ({ y, h: 8, text: segs.map((s) => s[1]).join(' | '), segments: segs.map(([x0, text]) => ({ x0, x1: x0 + 50, text })) });

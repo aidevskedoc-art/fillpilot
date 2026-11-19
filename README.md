@@ -293,6 +293,14 @@ GitHub builds the server package on every push to `main` (or Actions → **Build
 the backend and its Linux modules, the built dashboard and Node.js — nothing to build on the
 server. The build starts it once against a throwaway database before handing it over.
 
+The same package can be built on this Windows PC (dashboard, backend with its Linux
+libraries, pack, checksum) with one command:
+
+```
+deploy\build-linux-package.cmd            → release\fillpilot-server-linux.tar.gz (+ .sha256)
+deploy\build-linux-package.cmd --no-web   (reuses web\dist when "ng build" is stopped here)
+```
+
 IT installs it with `sudo ./install.sh` as the systemd service `fillpilot` (program in
 `/opt/fillpilot`, settings in `/etc/fillpilot/fillpilot.env`, uploads in `/var/lib/fillpilot`).
 Everything IT needs is in [deploy/linux/SERVER-SETUP.md](deploy/linux/SERVER-SETUP.md), which

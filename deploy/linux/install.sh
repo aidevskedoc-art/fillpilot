@@ -8,7 +8,11 @@
 #   systemd service "fillpilot"     runs it as the system user "fillpilot"; starts at boot, restarts if it stops
 set -euo pipefail
 
-APP=/opt/fillpilot
+# Where the program goes. Another folder, to sit with the server's other projects:
+#   sudo FILLPILOT_HOME=/var/www/fillpilot ./install.sh
+APP="${FILLPILOT_HOME:-/opt/fillpilot}"
+APP="${APP%/}"
+case "$APP" in /?*) ;; *) printf 'FILLPILOT_HOME must be a full path, like /var/www/fillpilot\n' >&2; exit 1 ;; esac
 CONF_DIR=/etc/fillpilot
 CONF="$CONF_DIR/fillpilot.env"
 DATA=/var/lib/fillpilot
@@ -19,10 +23,26 @@ say() { printf '\n== %s\n' "$*"; }
 fail() { printf '\nInstall stopped: %s\n' "$*" >&2; exit 1; }
 
 [ "$(id -u)" -eq 0 ] || fail "run it as root:  sudo ./install.sh"
-[ -f "$here/backend/src/server.js" ] && [ -f "$here/node/bin/node" ] || fail "run it from the unpacked FillPilot package folder"
+[ -f "$here/backend/src/server.js" ] || fail "run it from the unpacked FillPilot package folder"
 command -v systemctl >/dev/null || fail "this server has no systemd (systemctl) — see SERVER-SETUP.md, 'Without systemd'"
-"$here/node/bin/node" --version >/dev/null 2>&1 \
-  || fail "the Node.js runtime in the package does not run here — it needs 64-bit (x86_64) Linux with glibc 2.28 or newer"
+
+# Node.js: the package's own (node/bin/node), else the server's. The service runs as the user "fillpilot",
+# which cannot reach a Node.js installed in someone's home folder (nvm).
+if [ -f "$here/node/bin/node" ] && [ ! -L "$here/node/bin/node" ]; then
+  node_bin="$here/node/bin/node"
+  bundled=1
+else
+  node_bin="$(readlink -f "$(command -v node || true)" 2>/dev/null || true)"
+  bundled=0
+  [ -n "$node_bin" ] && [ -x "$node_bin" ] || fail "Node.js is not installed on this server (version 20 or newer is needed)"
+  case "$node_bin" in
+    /home/*|/root/*) fail "Node.js is installed in a home folder ($node_bin) — the service cannot use it. Install Node.js 20+ system-wide (e.g. from NodeSource or the distribution) and run this again" ;;
+  esac
+fi
+node_version="$("$node_bin" --version 2>/dev/null || true)"
+[ -n "$node_version" ] || fail "Node.js ($node_bin) does not run here — it needs 64-bit (x86_64) Linux with glibc 2.28 or newer"
+node_major="${node_version#v}"; node_major="${node_major%%.*}"
+[ "$node_major" -ge 20 ] 2>/dev/null || fail "Node.js $node_version is too old — FillPilot needs version 20 or newer (24 is what it is built and tested with)"
 
 say "System user 'fillpilot'"
 if id fillpilot >/dev/null 2>&1; then
@@ -49,7 +69,16 @@ if [ "$here" != "$APP" ]; then
   mv "$APP.new" "$APP"
 fi
 chown -R root:root "$APP"
-chmod 755 "$APP/node/bin/node" "$APP/install.sh"
+chmod 755 "$APP/install.sh"
+if [ "$bundled" -eq 1 ]; then
+  chmod 755 "$APP/node/bin/node"
+  echo "Node.js $node_version (in the package)"
+else
+  # The service, the admin scripts and the guide all use $APP/node/bin/node: it points at the server's Node.js.
+  mkdir -p "$APP/node/bin"
+  ln -sfn "$node_bin" "$APP/node/bin/node"
+  echo "Node.js $node_version (the server's own: $node_bin)"
+fi
 # The Team report script saves its CSV files here.
 mkdir -p "$APP/backend/reports"
 chown fillpilot:fillpilot "$APP/backend/reports"
@@ -97,7 +126,9 @@ else
 fi
 
 say "Service 'fillpilot'"
-cp "$APP/fillpilot.service" "$SERVICE"
+# The service file names /opt/fillpilot: written for the folder actually used.
+sed "s|/opt/fillpilot|$APP|g" "$APP/fillpilot.service" > "$SERVICE"
+echo "program folder: $APP"
 systemctl daemon-reload
 systemctl enable fillpilot >/dev/null 2>&1
 echo "installed; starts at boot"

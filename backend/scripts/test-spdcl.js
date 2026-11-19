@@ -215,8 +215,14 @@ check('file: first sheet is "Test", headers as SPDCL\'s template', [back.sheetNa
 check('file: every row as built — tariff, Service, head, code, name, text date, rate, qty, amount, 0, total',
   back.rows.slice(1, sheet.rows.length + 1).map((r) => r.slice(0, 11)),
   sheet.rows.map((r) => ['EHS', 'Service', r.head, r.code, r.description, r.date, r.rate, r.qty, r.amount, 0, r.amount]));
-check('file: nothing after the last row but column L\'s list', back.rows.slice(sheet.rows.length + 1).every((r) => r.slice(0, 11).every((v) => v == null)), true);
-check('file: column L keeps the template\'s list (L2:L33)', [back.rows[1][11], back.rows[32][11], back.rows.length], ['Assistant Surgeon Fee', 'Ward Pharmacy', 33]);
+// SPDCL's upload reads every row to the last one: a row after the bill (even one holding
+// only the template's hidden list in L) failed with "NumberFormatException: empty String".
+check('file: the sheet ends at the bill\'s last row', back.rows.length, sheet.rows.length + 1);
+check('file: no hidden column-L list in the bill rows', back.rows.slice(1).filter((r) => r[11] != null).length, 0);
+const fewRows = writeSpdclWorkbook({ ...sheet, rows: sheet.rows.slice(0, 3) });
+const fewXml = openZip(fewRows).text('xl/worksheets/sheet1.xml');
+check('file: a 3-row bill has rows 1–4 only (no <row> after it), dimension A1:L4',
+  [readFirstSheet(fewRows).rows.length, (fewXml.match(/<row /g) || []).length, /<dimension ref="([^"]+)"/.exec(fewXml)[1]], [4, 4, 'A1:L4']);
 
 const zip = openZip(file);
 const xml = zip.text('xl/worksheets/sheet1.xml');

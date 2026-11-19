@@ -32,8 +32,11 @@ cp "$root/backend/package.json" "$root/backend/package-lock.json" "$out/backend/
 for script in reset-admin.js team-report.js allow-site.js diagnose-login.js; do
   cp "$root/backend/scripts/$script" "$out/backend/scripts/"
 done
-# Its modules, for Linux (the PDF renderer's native part is per system).
+# Not used on a Linux server: Windows' OCR, and the portable no-database reader (package/).
+rm -f "$out/backend/src/ocr/windows.js" "$out/backend/src/ocr/windows-ocr.ps1" "$out/backend/src/reader-server.js"
+# Its modules, for Linux (the PDF renderer's native part is per system) — glibc only (Ubuntu, Debian, RHEL), not Alpine's musl.
 (cd "$out/backend" && npm ci --omit=dev --no-audit --no-fund)
+rm -rf "$out/backend/node_modules/@napi-rs/canvas-linux-x64-musl"
 
 # The dashboard.
 cp -r "$dashboard" "$out/web/dist/dashboard/"

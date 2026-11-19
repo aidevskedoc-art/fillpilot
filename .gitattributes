@@ -2,3 +2,5 @@
 # they are edited on a Windows PC (a script with Windows line endings does not run).
 *.sh text eol=lf
 deploy/linux/* text eol=lf
+# …and Windows batch files keep Windows line endings (cmd misreads labels in a file with Unix ones).
+*.cmd text eol=crlf

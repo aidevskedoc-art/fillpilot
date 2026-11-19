@@ -336,6 +336,32 @@ function buildTgnpdclClaim({ final, summary, pharmacy: pharmacyBill }) {
           sayItem(item, g, { tab: 'investigations', item: { list: 'ownItems', index: investigations.ownItems.indexOf(own) } });
           continue;
         }
+        // One line charged under several codes ("N1003+14A/NIMS" is N1003 and 14A, "N1003+02" is N1003 and N1002 —
+        // the client, 2026-11-19): a row for each code, at its share of the line (the reader's codeParts), marked to check.
+        if (item.codeParts?.length && item.codeParts.every((p) => p.amount != null)) {
+          const names = item.codeParts.map((p) => p.code).join(' and ');
+          item.codeParts.forEach((part, i) => {
+            const row = {
+              code: part.code,
+              tariff: item.tariff ?? null,
+              description: item.description,
+              qty: item.qty || 1,
+              amountClaimed: part.amount,
+              lines: 1,
+              source,
+              review: true,
+              manual: false,
+              notes: [
+                ...(item.issues || []),
+                `${item.code} on the bill is one line for ${names} — entered as ${part.code}: ${part.amount.toFixed(2)} of the line's ${item.amount.toFixed(2)}`,
+                ...(part.note ? [part.note] : []),
+              ],
+            };
+            investigations.items.push(row);
+            if (i === 0 && item.issues?.length) unsaid.push({ item, g, row });
+          });
+          continue;
+        }
         // No code printed, but the client gave one for this item (oxygen → 2225/COMM).
         const given = item.code ? null : CODES_WHEN_MISSING.find((c) => c.test.test(`${label} ${item.description}`));
         const code = given ? given.code : item.code;

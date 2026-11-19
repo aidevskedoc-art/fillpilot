@@ -114,7 +114,8 @@ function normalizeCode(raw, family = 'package') {
   const asPackage = (p) => !tariff && (family !== 'nims' || /^[A-Z]{2}[\dILO|!]{3}$/.test(p));
   const read = codeParts.map((p) => (asPackage(p) ? fixPackageCodes(p) : fixTariffCode(p)));
   const code = read.map((r) => r.code).join('/');
-  const alternatives = read.length === 1 ? read[0].alternatives : [];
+  // The other reading (78I / 781) is NIMS's: COMM codes are digits only (2121/COMM is never 212I).
+  const alternatives = read.length === 1 && tariff !== 'COMM' ? read[0].alternatives || [] : [];
   const combined = read.length === 1 ? read[0].parts : null;
   const single = '[A-Z]{0,3}\\d+[A-Z]?';
   const valid = new RegExp(`^${single}(\\+${single})*$`).test(code) || /^[A-Z]\d+(\.\d+)+$/.test(code);
@@ -170,10 +171,22 @@ function ehsCode(compact, raw) {
   return /^\d+(\.\d+)+$/.test(code) ? { code, tariff: null, raw, valid: true, ehs: true } : null;
 }
 
-/** A tariff code, several joined by "+" ("R171+171", "N1003+14A") → { code, alternatives }. */
+/**
+ * A tariff code, several joined by "+" ("R171+171", "N1003+14A") → { code, alternatives, parts? }.
+ * Each part is a code of its own (the client, 2026-11-19): "N1003+14A" is N1003 and 14A. A part
+ * printed as digits only, shorter than the first code's digits, keeps the first code's letters and
+ * leading digits: "N1003+02" is N1003 and N1002. One of the same length stands alone ("R171+171"
+ * is R171 and 171). parts: only when every part reads as a tariff code.
+ */
 function fixTariffCode(part) {
   const pieces = part.split('+').map(fixTariffPiece);
-  return { code: pieces.map((p) => p.code).join('+'), alternatives: pieces.length === 1 ? pieces[0].alternatives : [] };
+  const code = pieces.map((p) => p.code).join('+');
+  if (pieces.length === 1) return { code, alternatives: pieces[0].alternatives };
+  const head = /^([A-Z]{0,2})(\d+)$/.exec(pieces[0].code);
+  const parts = pieces.map((p, i) => (i > 0 && head && /^\d+$/.test(p.code) && p.code.length < head[2].length
+    ? head[1] + head[2].slice(0, head[2].length - p.code.length) + p.code
+    : p.code));
+  return { code, alternatives: [], ...(parts.every((p) => /^[A-Z]{0,3}\d+[A-Z]?$/.test(p)) ? { parts } : {}) };
 }
 
 /**
@@ -361,6 +374,26 @@ function columns(line, width) {
   };
 }
 
+/**
+ * "86 Time(s) X 300.00 HA006/NIMS": a long count runs up to the code column, and the scan reads the
+ * rate and the code as one piece — the code lands in the value column and the line seems to have no
+ * code (IP 133549, 2026-11-19: NEBULISATION HA006/NIMS, RBS WITH GLUCOMETER NIMS/11E). A code-shaped
+ * word after the rate is the line's code.
+ */
+function codeFromValue(c) {
+  if (c.code || !c.value) return c;
+  const m = /^(.*[xX×]\s*[\dIlOo,.]*\d[\dIlOo,.]*)\s+(\S(?:.*\S)?)$/.exec(c.value);
+  if (!m) return c;
+  // The rate's own end read apart ("300. oo HA006/NIMS" for 300.00): it goes back on the rate, not into the code.
+  const words = m[2].split(/\s+/);
+  let rate = m[1].trim();
+  while (words.length > 1 && /^[\dIlOo.,]+$/.test(words[0])) rate += words.shift();
+  const word = words.join(' ');
+  const read = normalizeCode(word, 'nims');
+  if (!read?.valid) return c;
+  return { ...c, value: rate, code: word };
+}
+
 /** OCR reads the header's "Name :" as "Name ." or "Name ;" too. */
 const NAME_LABEL = 'Name\\s*[:.;]';
 
@@ -441,7 +474,7 @@ function parseFinalBill(pages) {
       }
       if (isHeaderLine(text) || isPunctuationOnly(text) || STAMP_TEXT.test(text)) continue;
 
-      const c = columns(line, width);
+      const c = codeFromValue(columns(line, width));
       if (!c.amount && c.descX != null && c.descX > stampFrom) continue; // stamp / signature
       const pos = page * 100000 + (100000 - line.y * 100); // reading order across pages
 
