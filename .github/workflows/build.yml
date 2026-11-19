@@ -5,6 +5,9 @@
 #                         restart the server, open http://<server PC>:4100/
 #   fillpilot-extension   the team's extension (server http://192.152.23.37:4100): unzip into a
 #                         folder and load it in chrome://extensions → Load unpacked
+#   fillpilot-server-linux   (pushes to main, and "Run workflow") the Linux server package: backend,
+#                         dashboard and Node.js in fillpilot-server-linux.tar.gz — IT installs it with
+#                         the SERVER-SETUP.md inside (deploy/linux/)
 # The backend's pure tests run too (no database, no OCR, no patient bills).
 name: Build
 
@@ -59,6 +62,77 @@ jobs:
           path: extension/dist
           retention-days: 30
 
+  server-linux:
+    # Built for main and on request only: it is a release, about 60 MB.
+    if: github.event_name == 'workflow_dispatch' || github.ref == 'refs/heads/main'
+    needs: backend-tests
+    runs-on: ubuntu-latest
+    services:
+      # A throwaway database, only to start the packaged server once before it is handed over.
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: ci-only-password
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd pg_isready --health-interval 5s --health-timeout 5s --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: |
+            web/package-lock.json
+            backend/package-lock.json
+      - name: Build the dashboard
+        working-directory: web
+        run: |
+          npm ci
+          npm run build
+      - name: Assemble the server package (backend with its Linux modules, dashboard, Node.js)
+        run: bash deploy/linux/build-package.sh
+      - name: Check the packaged PDF reader loads and renders on Linux
+        working-directory: release/fillpilot/backend
+        run: |
+          ../node/bin/node -e "
+            import('pdfjs-dist/legacy/build/pdf.mjs').then(() => {
+              const { createCanvas } = require('@napi-rs/canvas');
+              const png = createCanvas(20, 20).toBuffer('image/png');
+              if (png.length < 50) throw new Error('the canvas did not render');
+              console.log('pdfjs and canvas load and render');
+            }).catch((err) => { console.error(err); process.exit(1); });"
+      - name: Start the packaged server and check it answers (API and dashboard)
+        working-directory: release/fillpilot/backend
+        env:
+          PGHOST: localhost
+          PGPORT: '5432'
+          PGUSER: postgres
+          PGPASSWORD: ci-only-password
+          PGDATABASE: fillpilot_ci
+          JWT_SECRET: ci-only-secret-not-used-anywhere-else-0123456789
+          ADMIN_PASSWORD: ci-only-admin
+          OCR_PROVIDER: 'off'
+          STORAGE_DIR: /tmp/fillpilot-storage
+          NODE_ENV: production
+        run: |
+          ../node/bin/node src/server.js > /tmp/fillpilot-server.log 2>&1 &
+          ok=0
+          for _ in $(seq 1 40); do
+            if curl -fsS http://localhost:4100/api/health; then ok=1; break; fi
+            sleep 1
+          done
+          cat /tmp/fillpilot-server.log
+          [ "$ok" = 1 ] || { echo "The packaged server did not start"; exit 1; }
+          curl -fsS http://localhost:4100/ | grep -qi '<html' || { echo "The dashboard is not served"; exit 1; }
+          curl -fsS http://localhost:4100/team-report | grep -qi '<html' || { echo "The dashboard's pages are not served"; exit 1; }
+          echo "The packaged server starts, answers and serves the dashboard"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: fillpilot-server-linux
+          path: release/fillpilot-server-linux.tar.gz
+          retention-days: 30
+
   backend-tests:
     runs-on: ubuntu-latest
     steps:
@@ -78,3 +152,4 @@ jobs:
           node scripts/test-yashoda.js
           node scripts/test-spdcl.js
           node scripts/test-tgtransco.js
+          node scripts/test-excel-count.js

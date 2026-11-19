@@ -261,9 +261,12 @@ them one. The rules are in `backend/src/user-scope.js` (tests:
 
 Dashboard → **Team report**: per person, for a period (today, last 7 days, this
 month, last month or any dates), the bills read per site (TGNPDCL / PM-JAY /
-Coal India / BHEL — one final + summary bill is one), PDFs and pages, how many times
-Fill was pressed and the steps it did or could not do, and when they were last
-active. Everyone with an active account is listed, so whoever is not using
+Coal India / BHEL — one final + summary bill is one), PDFs and pages, the Excel
+files FillPilot made (SPDCL, TG Transco, TGNPDCL pharmacy — once per patient's
+files: the same files sent again after a date or tariff change are not counted
+again; `src/excel-made.js`), how many times Fill was pressed and the steps it did
+or could not do, and when they were last active. The Dashboard shows the same
+counts for the person signed in, over the last 30 days. Everyone with an active account is listed, so whoever is not using
 FillPilot shows with zeros. **Export CSV** saves the table. The Main admin picks
 a unit or all of them; a Unit admin always sees their own unit.
 
@@ -282,6 +285,22 @@ It is counts only, built from what is already recorded (`BILLS_READ` in
 (`GET /api/reports/team`, `routes/reports.routes.js`). It counts work done
 through the extension with each person's own sign-in; the standalone package
 below has no server and is not counted.
+
+## Running the server on Linux (the team's always-on server)
+
+GitHub builds the server package on every push to `main` (or Actions → **Build** →
+**Run workflow**): artifact `fillpilot-server-linux` → `fillpilot-server-linux.tar.gz`, with
+the backend and its Linux modules, the built dashboard and Node.js — nothing to build on the
+server. The build starts it once against a throwaway database before handing it over.
+
+IT installs it with `sudo ./install.sh` as the systemd service `fillpilot` (program in
+`/opt/fillpilot`, settings in `/etc/fillpilot/fillpilot.env`, uploads in `/var/lib/fillpilot`).
+Everything IT needs is in [deploy/linux/SERVER-SETUP.md](deploy/linux/SERVER-SETUP.md), which
+ships inside the package. The package is put together by `deploy/linux/build-package.sh`.
+
+On Linux, scanned bills are read with Tesseract, not Windows' OCR, and the bill reading was
+tuned on Windows' OCR. Compare real bills on both servers before the team moves (guide, step 5).
+The extension is unchanged: each PC points at the new server from the panel's gear icon.
 
 ## Installing the extension on the team's PCs (Group Policy)
 

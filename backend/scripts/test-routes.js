@@ -173,26 +173,36 @@ async function main() {
     check('a fill is logged without a stored document', [unlinked.status, unlinked.body.documentIds], [201, []]);
 
     // Team report: per person, counts for a period — Admin only; a user who did nothing is listed with zeros.
+    // Excel files: an SPDCL Excel, the same one made again after a date change (excels 0), and a TG Transco
+    // entry from before Excel files were counted (no "excels": counted as one). Their HIS Excel files are no PDFs.
     await db.query(
       `INSERT INTO audit_logs (actor_user_id, entity_type, action, details)
        SELECT u.id, 'claim', 'BILLS_READ', d::jsonb FROM users u, unnest($2::text[]) AS d WHERE u.username = $1`,
-      [`admin_${suffix}`, ['{"site":"cil","files":2,"pages":9}', '{"site":"pmjay","files":1,"pages":4}']],
+      [`admin_${suffix}`, ['{"site":"cil","files":2,"pages":9}', '{"site":"pmjay","files":1,"pages":4}',
+        '{"site":"spdcl","files":2,"pages":0,"excels":1}', '{"site":"spdcl","files":2,"pages":0,"excels":0}', '{"site":"tgtransco","files":2,"pages":0}']],
     );
+    const excels = { spdcl: 1, tgtransco: 1, tgnpdclPharmacy: 0, total: 2 };
     const lastHour = `from=${encodeURIComponent(new Date(Date.now() - 3600e3).toISOString())}&to=${encodeURIComponent(new Date(Date.now() + 60e3).toISOString())}`;
     check('only an Admin gets the team report', (await call('GET', `/api/reports/team?${lastHour}`, userToken)).status, 403);
     check('team report refuses a bad period', (await call('GET', '/api/reports/team?from=2026-10-10&to=2026-10-01', adminToken)).status, 400);
     const report = await call('GET', `/api/reports/team?${lastHour}`, adminToken);
     const row = (name) => report.body.rows.find((r) => r.username === `${name}_${suffix}`);
-    check('team report counts per person', [report.status, row('admin').bills, row('admin').pdfs >= 3, row('admin').pages >= 13, row('admin').fills, row('admin').stepsDone, row('admin').stepsFailed],
-      [200, { tgnpdcl: tgnpdclRead, pmjay: 1, cil: 1, total: 2 + tgnpdclRead }, true, true, 3, 2, 1]);
-    check('team report lists a user who did nothing, with zeros', [row('other').bills.total, row('other').fills, row('other').pdfs], [0, 0, 0]);
+    // The read bills' PDFs are 2 + 1 (+ the TGNPDCL pair): the SPDCL / TG Transco Excel files are not PDFs.
+    const pdfs = 3 + 2 * tgnpdclRead;
+    check('team report counts per person', [report.status, row('admin').bills, row('admin').pdfs, row('admin').pages >= 13, row('admin').excels, row('admin').fills, row('admin').stepsDone, row('admin').stepsFailed],
+      [200, { tgnpdcl: tgnpdclRead, pmjay: 1, cil: 1, bhel: 0, total: 2 + tgnpdclRead }, pdfs, true, excels, 3, 2, 1]);
+    check('team report lists a user who did nothing, with zeros', [row('other').bills.total, row('other').excels.total, row('other').fills, row('other').pdfs], [0, 0, 0, 0]);
 
-    // Dashboard: the caller's own bills (per site) and fills — not anyone else's.
+    // Dashboard: the caller's own bills (per site), Excel files and fills — not anyone else's.
     const mine = (await call('GET', '/api/dashboard/stats', adminToken)).body;
-    check('dashboard counts my bills and fills', [mine.last30Days.bills, mine.today.bills, mine.last30Days.fills, mine.last30Days.stepsDone, mine.recentBills.map((b) => b.site).sort()],
-      [{ tgnpdcl: tgnpdclRead, pmjay: 1, cil: 1, total: 2 + tgnpdclRead }, 2 + tgnpdclRead, 3, 2, ['cil', 'pmjay', ...(tgnpdclRead ? ['tgnpdcl'] : [])]]);
+    check('dashboard counts my bills, Excel files and fills', [mine.last30Days.bills, mine.today.bills, mine.last30Days.pdfs, mine.last30Days.excels, mine.today.excels,
+      mine.last30Days.fills, mine.last30Days.stepsDone, mine.recentBills.map((b) => b.site).sort()],
+    [{ tgnpdcl: tgnpdclRead, pmjay: 1, cil: 1, bhel: 0, total: 2 + tgnpdclRead }, 2 + tgnpdclRead, pdfs, excels, 2,
+      3, 2, ['cil', 'pmjay', 'spdcl', 'spdcl', ...(tgnpdclRead ? ['tgnpdcl'] : []), 'tgtransco']]);
+    check('dashboard: the recent SPDCL read shows its Excel files read and the Excel made',
+      mine.recentBills.filter((b) => b.site === 'spdcl').map((b) => [b.files, b.pdfs, b.excels]).sort(), [[2, 0, 0], [2, 0, 1]]);
     const theirs = (await call('GET', '/api/dashboard/stats', userToken)).body;
-    check('dashboard shows another user only their own (none)', [theirs.last30Days.bills.total, theirs.last30Days.fills, theirs.recentBills], [0, 0, []]);
+    check('dashboard shows another user only their own (none)', [theirs.last30Days.bills.total, theirs.last30Days.excels.total, theirs.last30Days.fills, theirs.recentBills], [0, 0, 0, []]);
 
     // KEEP_PDF=false: the file goes as soon as its data is read; the data stays.
     process.env.KEEP_PDF = 'false';

@@ -12,15 +12,39 @@ function toApi(r) {
   return { id: r.id, origin: r.origin, displayName: r.display_name, isActive: r.is_active, createdAt: r.created_at };
 }
 
-/** "https://portal.example.com/path" → "https://portal.example.com"; anything else → null. */
+/**
+ * "https://portal.example.com/path" → "https://portal.example.com"; a bare "portal.example.com/path"
+ * is taken as https. Anything that is not a web address → null.
+ */
 function normalizeOrigin(input) {
+  let text = String(input || '').trim();
+  if (!text) return null;
+  if (!/^[a-z][a-z0-9+.-]*:/i.test(text) || /^[^:/]+:\d+(\/|$)/.test(text)) text = `https://${text}`;
   try {
-    const url = new URL(String(input || '').trim());
-    if (!['http:', 'https:'].includes(url.protocol)) return null;
+    const url = new URL(text);
+    if (!['http:', 'https:'].includes(url.protocol) || !url.hostname) return null;
     return url.origin;
   } catch {
     return null;
   }
+}
+
+/**
+ * The website an address belongs to, whatever its http/https, port or "www.":
+ * "https://www.cilbpa.utiitsl.com:8443/coal" and "http://cilbpa.utiitsl.com" → "cilbpa.utiitsl.com".
+ * Staff open the same portal under more than one of these, so a site is approved by this (the client, 2026-11-16).
+ */
+function siteKey(input) {
+  const origin = normalizeOrigin(input);
+  return origin ? new URL(origin).hostname.toLowerCase().replace(/^www\./, '') : null;
+}
+
+/** The approved, active site an address belongs to (its origin as approved), or null. */
+async function approvedOrigin(input) {
+  const key = siteKey(input);
+  if (!key) return null;
+  const { rows } = await db.query('SELECT origin FROM allowed_sites WHERE is_active ORDER BY id');
+  return rows.find((r) => siteKey(r.origin) === key)?.origin ?? null;
 }
 
 router.get('/', route(async (req, res) => {
@@ -32,8 +56,12 @@ router.get('/', route(async (req, res) => {
 router.post('/', requireAdmin, route(async (req, res) => {
   const origin = normalizeOrigin(req.body?.origin);
   const displayName = String(req.body?.displayName || '').trim();
-  if (!origin) return res.status(400).json({ error: 'Enter a full website address, e.g. https://portal.example.com' });
+  if (!origin) return res.status(400).json({ error: 'Enter the website address, e.g. https://portal.example.com' });
   if (!displayName) return res.status(400).json({ error: 'Display name is required' });
+  // "www." or not, http or https, a port: the same website, approved once.
+  const { rows: listed } = await db.query('SELECT origin FROM allowed_sites');
+  const same = listed.find((r) => siteKey(r.origin) === siteKey(origin));
+  if (same) return res.status(409).json({ error: `This website is already on the list as ${same.origin} — that covers it with or without "www.", http or https, and any port.` });
   try {
     const { rows } = await db.query(
       'INSERT INTO allowed_sites (origin, display_name, created_by) VALUES ($1, $2, $3) RETURNING *',
@@ -68,3 +96,5 @@ router.delete('/:id', requireAdmin, route(async (req, res) => {
 
 module.exports = router;
 module.exports.normalizeOrigin = normalizeOrigin;
+module.exports.siteKey = siteKey;
+module.exports.approvedOrigin = approvedOrigin;

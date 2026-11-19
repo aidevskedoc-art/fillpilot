@@ -165,6 +165,29 @@ const newSection = build({ final: finalRows({ grand: 17352.25, extra: [F('9. DIE
 check('a section never seen goes under Investigations', by(newSection, 'DIET').map((r) => [r.head, r.date]), [[HEAD.investigations, '01/01/2026']]);
 checkTrue('… and is flagged', newSection.checks.some((c) => c.level === 'warning' && /DIETARY SERVICES/.test(c.message)));
 
+// ── Service_Type per section (the client, 2026-11-16) ───────────────────
+check('sections with a head of their own in SPDCL\'s list, the rest unchanged', [
+  'SURGERY CHARGES', 'ASSISTANT SURGEON', 'OPERATION THEATRE CHARGES', 'OT CHARGES', 'ANAESTHESIOLOGY', 'ANESTHESIA CHARGES',
+  'MEDICAL APPLIANCES', 'IMPLANTS', 'CONSUMABLES', 'DISPOSABLES', 'PACKAGES', 'PROCEDURE CHARGES', 'SDP TRANSFUSSION',
+  'BLOOD TRANSFUSION', 'BED SIDE PROCEDURE CHARGES', 'CARDIOLOGY', 'LABORATORY', 'RADIOLOGY', 'SURGICAL PATHOLOGY',
+].map((name) => [name, spdcl.headOf(name).head, spdcl.headOf(name).known]), [
+  ['SURGERY CHARGES', HEAD.surgery, true], ['ASSISTANT SURGEON', HEAD.surgery, true], ['OPERATION THEATRE CHARGES', HEAD.surgery, true],
+  ['OT CHARGES', HEAD.surgery, true], ['ANAESTHESIOLOGY', HEAD.surgery, true], ['ANESTHESIA CHARGES', HEAD.surgery, true],
+  ['MEDICAL APPLIANCES', HEAD.implants, true], ['IMPLANTS', HEAD.implants, true], ['CONSUMABLES', HEAD.disposables, true],
+  ['DISPOSABLES', HEAD.disposables, true], ['PACKAGES', HEAD.packages, true], ['PROCEDURE CHARGES', HEAD.procedures, true],
+  ['SDP TRANSFUSSION', HEAD.bloodBank, true], ['BLOOD TRANSFUSION', HEAD.bloodBank, true], ['BED SIDE PROCEDURE CHARGES', 'Emergency  ', true],
+  ['CARDIOLOGY', HEAD.investigations, true], ['LABORATORY', HEAD.investigations, true], ['RADIOLOGY', HEAD.investigations, true],
+  ['SURGICAL PATHOLOGY', HEAD.investigations, false],
+]);
+const surgery = build({ final: finalRows({ grand: 18752.25, extra: [
+  F('9. SURGERY CHARGES'), F(null, 'CV019', 'VALVE REPLACEMENT', null, null, null, null, 1000), sub(1000),
+  F('10. MEDICAL APPLIANCES'), F(null, null, 'COST OF VALVE', null, null, null, null, 500), sub(500),
+] }) });
+check('surgery and its valve: Surgery Charges, Implants / Medical Appliances', [...by(surgery, 'VALVE REPLACEMENT'), ...by(surgery, 'COST OF VALVE')].map((r) => [r.head, r.code, r.date, r.rate, r.qty]), [
+  [HEAD.surgery, 'CV019', '01/01/2026', 1000, 1], [HEAD.implants, null, '01/01/2026', 500, 1],
+]);
+checkTrue('… not flagged as new sections', !surgery.checks.some((c) => /new to FillPilot/.test(c.message)));
+
 const odd = build({ final: finalRows({ grand: 17752.25, extra: [F('9. OXYGEN'), F(null, 'CC002', 'OXYGEN', null, '2 Day(s) X', 300, null, 500), sub(500)] }) });
 check('count × rate ≠ amount: one row of the amount', by(odd, 'OXYGEN').map((r) => [r.date, r.rate, r.qty]), [['01/01/2026', 500, 1]]);
 checkTrue('… with a warning', odd.checks.some((c) => c.level === 'warning' && /is not the charged 500/.test(c.message)));
@@ -212,6 +235,8 @@ check('file: the Heads sheet still finds its strings', readFirstSheet(headsOnly)
   'Invasive/Non-Invasive Procedures', 'Surgery Charges', 'Procedure Charges', 'Packages', HEAD.bloodBank, 'Disposables',
   HEAD.consultation, 'Implants / Medical Appliances', 'Medical Equipment', 'Other Hospital Services',
 ]);
+const dropdown = readFirstSheet(headsOnly).rows.slice(3, 18).map((r) => r[1]); // Namelist = Heads!B4:B18
+check('file: every Service_Type FillPilot writes is in the dropdown', Object.values(HEAD).filter((h) => !dropdown.includes(h)), []);
 const tariff = readFirstSheet(writeSpdclWorkbook({ ...sheet, tariffType: 'CGHS' })).rows[1][0];
 check('file: the tariff type chosen goes in column A', tariff, 'CGHS');
 

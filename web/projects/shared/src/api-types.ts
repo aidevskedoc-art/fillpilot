@@ -410,18 +410,33 @@ export interface ExtractedTable {
 /** The sites whose bills FillPilot reads (BILLS_READ in the activity log). */
 export type BillSite = 'tgnpdcl' | 'pmjay' | 'cil' | 'bhel' | 'ntpc' | 'spdcl' | 'tgnpdcl-pharmacy' | 'tgtransco';
 
+/**
+ * Excel files FillPilot made, per kind — once per set of files: the same files sent again
+ * after a date or tariff change are the same Excel made over (backend excel-made.js).
+ */
+export interface ExcelCounts {
+  spdcl: number;
+  tgtransco: number;
+  /** TGNPDCL's pharmacy upload Excel, made with the bills or from the pharmacy bill alone. */
+  tgnpdclPharmacy: number;
+  total: number;
+}
+
 /** GET /api/dashboard/stats — the caller's own work; one final + summary bill read = 1 bill. */
 export interface DashboardStats {
-  today: { bills: number; pdfs: number };
+  today: { bills: number; pdfs: number; excels: number };
   last30Days: {
     bills: { tgnpdcl: number; pmjay: number; cil: number; bhel: number; total: number };
+    /** PDFs only — the HIS Excel files read for SPDCL and TG Transco are not counted here. */
     pdfs: number;
     pages: number;
+    excels: ExcelCounts;
     fills: number;
     stepsDone: number;
     stepsFailed: number;
   };
-  recentBills: { site: BillSite; pdfs: number; pages: number; at: string }[];
+  /** files: every file read (PDFs and Excel); pdfs: the PDFs among them; excels: Excel files made that count. */
+  recentBills: { site: BillSite; files: number; pdfs: number; pages: number; excels: number; at: string }[];
 }
 
 export type MatchSource = 'saved' | 'exact' | 'alias' | 'similar' | 'manual';
@@ -550,6 +565,8 @@ export interface TeamReportRow {
   bills: { tgnpdcl: number; pmjay: number; cil: number; bhel: number; total: number };
   pdfs: number;
   pages: number;
+  /** Excel files FillPilot made for them (SPDCL, TG Transco, TGNPDCL pharmacy). */
+  excels: ExcelCounts;
   /** PDFs uploaded for the other (any-PDF) mode. */
   uploads: number;
   /** Times Fill was pressed, and the steps it did and could not do. */

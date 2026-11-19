@@ -8,16 +8,22 @@ const { getAliasIndex } = require('../aliases');
 const { matchForm, formKeyFor } = require('../matching/matcher');
 const { formatFor } = require('../matching/value-formatter');
 const { route, httpError, fieldToApi, UUID_RE } = require('./helpers');
+const { approvedOrigin } = require('./allowed-sites.routes');
 
 const router = express.Router();
 
 const MAX_DOCUMENTS = 5;
 const MAX_FIELDS = 500;
 
-/** The site must be on the admin-approved list — the extension checks too, this is the real gate. */
+/**
+ * The site must be on the admin-approved list — the extension checks too, this is the real gate.
+ * The same website with or without "www.", http or https, any port, counts as approved.
+ * → the origin as approved, so saved mappings stay under one address.
+ */
 async function requireAllowedSite(origin) {
-  const { rows } = await db.query('SELECT id FROM allowed_sites WHERE origin = $1 AND is_active', [String(origin || '')]);
-  if (!rows[0]) throw httpError(403, `${origin || 'This website'} is not approved for form filling. Ask an administrator to add it under Mappings → Allowed sites.`);
+  const approved = await approvedOrigin(origin);
+  if (!approved) throw httpError(403, `${origin || 'This website'} is not approved for form filling. Ask an administrator to add it under Mappings → Allowed sites.`);
+  return approved;
 }
 
 async function loadFields(userId, documentIds) {
@@ -71,13 +77,13 @@ router.post('/', route(async (req, res) => {
   const descriptors = Array.isArray(req.body?.fields) ? req.body.fields : [];
   if (!descriptors.length) return res.status(400).json({ error: 'No form fields were sent' });
   if (descriptors.length > MAX_FIELDS) return res.status(400).json({ error: `Too many fields (max ${MAX_FIELDS})` });
-  await requireAllowedSite(page.origin);
+  const origin = await requireAllowedSite(page.origin);
 
   const { docs, fields } = await loadFields(req.user.sub, documentIds);
   const formKey = formKeyFor(page.path);
   const { rows: savedRows } = await db.query(
     'SELECT web_field_signature, field_key, canonical_key FROM form_mappings WHERE origin = $1 AND form_key = $2',
-    [page.origin, formKey],
+    [origin, formKey],
   );
   const saved = new Map(savedRows.map((r) => [r.web_field_signature, r]));
 

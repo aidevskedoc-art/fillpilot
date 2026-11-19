@@ -3,7 +3,9 @@
 // memory, and neither they nor what was read from them is written to disk or
 // to the database.
 // The caller (the extension panel) holds the result only while it fills the
-// form. The bill is needed for that and for nothing afterwards.
+// form. The bill is needed for that and for nothing afterwards. (To count an
+// Excel file made again only once, excel-made.js holds a fingerprint of each set
+// of files in memory for a few hours — not the files, nor anything read from them.)
 const express = require('express');
 const multer = require('multer');
 const { extractDocument, ExtractionError, PdfReadError } = require('../extraction/extract');
@@ -18,6 +20,7 @@ const spdcl = require('../claims/spdcl');
 const { writeSpdclWorkbook } = require('../claims/spdcl-workbook');
 const tgtransco = require('../claims/tgtransco');
 const { writeTgTranscoWorkbook } = require('../claims/tgtransco-workbook');
+const { excelTracker } = require('../excel-made');
 
 const ZIP = Buffer.from('PK\x03\x04', 'latin1');
 const OLD_EXCEL = Buffer.from('d0cf11e0', 'hex');
@@ -109,18 +112,25 @@ async function readBills(req, res, fills, files = req.files || [], need = 'final
   return { documents, read, final: finals[0]?.structured, summary: summaries[0]?.structured, pharmacies: pharmacies.map((p) => p.structured) };
 }
 
-/** The log records that bills were read — not whose, and not their file names. */
-async function logRead(req, read, site) {
+/**
+ * The log records that bills were read — not whose, and not their file names. excels: the Excel
+ * files made for them that count (madeExcel), for the Dashboard and the Team report.
+ */
+async function logRead(req, read, site, excels = 0) {
   // (The reading service on its own has no accounts and no log: reader-server.js.)
   if (!req.user) return;
   await require('../audit-log').logAction({
     actorUserId: req.user.sub,
     entityType: 'claim',
     action: 'BILLS_READ',
-    details: { site, files: read.length, pages: read.reduce((n, r) => n + (r.pageCount || 0), 0) },
+    details: { site, files: read.length, pages: read.reduce((n, r) => n + (r.pageCount || 0), 0), excels },
     req,
   });
 }
+
+const isNewExcel = excelTracker();
+/** 1 when this person's Excel for `site` is made from these files for the first time; 0 when made again (a date or tariff changed). */
+const madeExcel = (req, site, files) => (req.user && isNewExcel(req.user.sub, site, files.map((f) => f.buffer)) ? 1 : 0);
 
 const isExcel = (file) => file.buffer.subarray(0, 4).equals(ZIP) || file.buffer.subarray(0, 4).equals(OLD_EXCEL);
 
@@ -183,7 +193,7 @@ router.post('/tgnpdcl', upload.array('files', MAX_FILES), route(async (req, res)
   const claim = buildTgnpdclClaim({ final: bills.final, summary: bills.summary, pharmacy: bills.pharmacies[0] ?? pharmacyExcel });
   const { pharmacy } = claim.tabs;
   if (pharmacy.rows.length) pharmacy.file = pharmacyFile(pharmacy.rows, claim.patient.ipNo);
-  await logRead(req, [...bills.read, ...excelDocs], 'tgnpdcl');
+  await logRead(req, [...bills.read, ...excelDocs], 'tgnpdcl', pharmacy.file ? madeExcel(req, 'tgnpdcl', all) : 0);
   res.json({ documents, ...claim });
 }));
 
@@ -219,7 +229,7 @@ router.post('/tgnpdcl-pharmacy', upload.array('files', MAX_FILES), route(async (
     bill = read.structured;
   }
   const sheet = buildTgnpdclPharmacy(bill);
-  await logRead(req, [document], 'tgnpdcl-pharmacy');
+  await logRead(req, [document], 'tgnpdcl-pharmacy', sheet.rows.length ? madeExcel(req, 'tgnpdcl-pharmacy', files) : 0);
   res.json({ documents: [document], ...sheet, ...(sheet.rows.length ? { file: pharmacyFile(sheet.rows, sheet.patient?.ipNo) } : {}) });
 }));
 
@@ -338,7 +348,7 @@ router.post('/spdcl', upload.array('files', MAX_FILES), route(async (req, res) =
   const ipDigits = String(sheet.patient.ipNo || '').replace(/[^0-9A-Za-z]/g, '');
   const file = writeSpdclWorkbook(sheet);
   // Logged as a read like the PDF sites: two files, no pages.
-  await logRead(req, req.files.map(() => ({ pageCount: 0 })), 'spdcl');
+  await logRead(req, req.files.map(() => ({ pageCount: 0 })), 'spdcl', madeExcel(req, 'spdcl', req.files));
   res.json({
     documents: bills.documents,
     ...sheet,
@@ -368,7 +378,7 @@ router.post('/tgtransco', upload.array('files', MAX_FILES), route(async (req, re
   if (mixed) return res.status(422).json({ error: mixed });
   const ipDigits = String(sheet.patient.ipNo || '').replace(/[^0-9A-Za-z]/g, '');
   const file = writeTgTranscoWorkbook(sheet);
-  await logRead(req, req.files.map(() => ({ pageCount: 0 })), 'tgtransco');
+  await logRead(req, req.files.map(() => ({ pageCount: 0 })), 'tgtransco', madeExcel(req, 'tgtransco', req.files));
   res.json({
     documents: bills.documents,
     ...sheet,

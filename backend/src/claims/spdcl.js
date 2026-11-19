@@ -28,6 +28,11 @@ const HEAD = {
   investigations: 'Investigations',
   bloodBank: 'Blood Bank',
   consultation: 'Consulation Charges',
+  surgery: 'Surgery Charges',
+  procedures: 'Procedure Charges',
+  packages: 'Packages',
+  disposables: 'Disposables',
+  implants: 'Implants / Medical Appliances',
 };
 
 const TARIFF_TYPES = ['CGHS', 'EHS', 'NIMS_2015', 'COVID_TARIFF'];
@@ -35,14 +40,25 @@ const TARIFF_TYPES = ['CGHS', 'EHS', 'NIMS_2015', 'COVID_TARIFF'];
 const ICU = /INTENSIVE|\bI\.?C\.?U\b|\bICCU\b|\bHDU\b|\bNICU\b|\bPICU\b|\bMICU\b|\bSICU\b/i;
 const ROOM = /ROOM\s*RENT|\bWARD\b|\bBED\s*CHARGES?\b/i;
 const PHARMACY = /PHARMACY|MEDICINES?\b/i;
-/** Final-bill sections and their SPDCL head, as the billing team maps them. ICU and room are tested first. */
+/**
+ * Final-bill sections and their SPDCL head, in this order (the first that fits wins). ICU and room are
+ * tested first. Surgery, implants, disposables, packages and procedure charges have a head of their
+ * own in SPDCL's list, so they no longer fall back to Investigations (the client, 2026-11-16).
+ */
 const SECTION_HEADS = [
   [/BED\s*SIDE\s*PROCEDURE/i, HEAD.emergency],
-  [/BLOOD\s*TRANSFUSION/i, HEAD.bloodBank],
+  // "SDP TRANSFUSSION" (single-donor platelets) is spelled with two S on the bill.
+  [/BLOOD\s*TRANSFUS|\bSDP\b/i, HEAD.bloodBank],
   [/DOCTOR|CONSULTATION/i, HEAD.consultation],
+  [/IMPLANT|MEDICAL\s*APPLIANCE/i, HEAD.implants],
+  [/CONSUMABLE|DISPOSABLE/i, HEAD.disposables],
+  [/PACKAGE/i, HEAD.packages],
+  // Not "SURGICAL": a lab's "SURGICAL PATHOLOGY" stays under Investigations.
+  [/\bSURGERY\b|\bSURGEONS?\b|OPERATION\s*THEAT|\bO\.?\s?T\.?\s*CHARGES|ANA?E?STHE/i, HEAD.surgery],
+  [/PROCEDURE\s*CHARGES/i, HEAD.procedures],
 ];
 /** Sections the team enters under Investigations. Any other section goes there too, flagged to check. */
-const INVESTIGATION_SECTIONS = /CARDIOLOGY|CATHETERI[SZ]ATION|DIALYSIS|LABORATORY|NEBULI[SZ]ATION|OXYGEN|PHYSIOTHERAPY|PROCEDURE\s*CHARGES|RADIOLOGY|RBS|GLUCOMETER|VENTILATOR/i;
+const INVESTIGATION_SECTIONS = /CARDIOLOGY|CATHETERI[SZ]ATION|DIALYSIS|LABORATORY|NEBULI[SZ]ATION|OXYGEN|PHYSIOTHERAPY|RADIOLOGY|RBS|GLUCOMETER|VENTILATOR/i;
 
 /** Which SPDCL head a final-bill section goes under → { head, known }. */
 function headOf(sectionName) {

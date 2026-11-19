@@ -7,6 +7,7 @@ const db = require('../db');
 const { logAction } = require('../audit-log');
 const { formKeyFor } = require('../matching/matcher');
 const { requireAllowedSite } = require('./match.routes');
+const { approvedOrigin } = require('./allowed-sites.routes');
 const { route, httpError } = require('./helpers');
 
 const router = express.Router();
@@ -44,10 +45,11 @@ router.get('/', route(async (req, res) => {
 
 // POST { origin, path, signature, webFieldLabel, fieldKey, canonicalKey }
 router.post('/', route(async (req, res) => {
-  const { origin, path, signature, webFieldLabel, fieldKey, canonicalKey } = req.body || {};
+  const { path, signature, webFieldLabel, fieldKey, canonicalKey } = req.body || {};
   if (!/^[0-9a-f]{16}$/.test(String(signature || ''))) return res.status(400).json({ error: 'Invalid field signature' });
   if (!fieldKey) return res.status(400).json({ error: 'fieldKey is required' });
-  await requireAllowedSite(origin);
+  // Saved under the address as approved, whichever "www."/http/port the tab was on.
+  const origin = await requireAllowedSite(req.body?.origin);
   const formKey = formKeyFor(path);
 
   const { rows } = await db.query(
@@ -67,10 +69,11 @@ router.post('/', route(async (req, res) => {
 router.post('/used', route(async (req, res) => {
   const signatures = Array.isArray(req.body?.signatures) ? req.body.signatures.map(String).slice(0, 500) : [];
   if (signatures.length) {
+    const origin = (await approvedOrigin(req.body?.origin)) ?? String(req.body?.origin || '');
     await db.query(
       `UPDATE form_mappings SET use_count = use_count + 1
         WHERE origin = $1 AND form_key = $2 AND web_field_signature = ANY($3::text[])`,
-      [String(req.body?.origin || ''), formKeyFor(req.body?.path), signatures],
+      [origin, formKeyFor(req.body?.path), signatures],
     );
   }
   res.status(204).end();

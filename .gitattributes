@@ -1,0 +1,4 @@
+# The Linux server files run on Linux: keep their line endings Unix-style even when
+# they are edited on a Windows PC (a script with Windows line endings does not run).
+*.sh text eol=lf
+deploy/linux/* text eol=lf

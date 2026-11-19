@@ -22,6 +22,29 @@ function split(ref: string): { frameId: number; ref: string } {
   return { frameId: Number(ref.slice(0, i)), ref: ref.slice(i + 1) };
 }
 
+/**
+ * The website an address belongs to, whatever its http/https, port or "www.":
+ * "https://www.cilbpa.utiitsl.com:8443/coal" → "cilbpa.utiitsl.com". Staff open the same portal
+ * under more than one of these; the server matches approved sites the same way.
+ */
+export function siteKey(address: string | URL | null | undefined): string | null {
+  if (!address) return null;
+  try {
+    const url = typeof address === 'string' ? new URL(address) : address;
+    return url.hostname ? url.hostname.toLowerCase().replace(/^www\./, '') : null;
+  } catch {
+    return null;
+  }
+}
+
+/** The addresses an approved site may be opened under: as approved, plus https and http, with and without "www.". */
+function accessPatterns(origin: string): string[] {
+  const key = siteKey(origin);
+  if (!key) return [`${origin}/*`];
+  const hosts = /^[\d.]+$|^\[|^localhost$/i.test(key) ? [key] : [key, `www.${key}`];
+  return [...new Set([`${origin}/*`, ...hosts.flatMap((h) => [`https://${h}/*`, `http://${h}/*`])])];
+}
+
 async function ensureAgent(tabId: number): Promise<void> {
   await chrome.scripting.executeScript({ target: { tabId, allFrames: true }, files: ['content.js'] });
 }
@@ -40,9 +63,9 @@ export const bridge = {
     return { tabId: tab.id, url, title: tab.title || '' };
   },
 
-  /** Must run from a click (user gesture). */
+  /** Must run from a click (user gesture). One Chrome prompt covers the site with and without "www.", http and https. */
   requestAccess(origin: string): Promise<boolean> {
-    return chrome.permissions.request({ origins: [`${origin}/*`] });
+    return chrome.permissions.request({ origins: accessPatterns(origin) });
   },
 
   async scan(tabId: number): Promise<FieldDescriptor[]> {

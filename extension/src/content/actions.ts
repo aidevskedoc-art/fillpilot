@@ -1631,20 +1631,61 @@ function isoOf(value: string, withTime: boolean): string | null {
   return m[4] ? `${date}T${m[4].padStart(2, '0')}:${m[5]}` : null;
 }
 
-/** A date written into Chrome's own date box, with the events a person's choice would give. */
-function setNativeDate(box: HTMLInputElement, field: string, value: string): { message: string; warn: boolean } {
+/**
+ * The focus events a person's click gives. box.focus() alone fires none while the person works in the
+ * side panel, and NTPC's discharge box hides its "Select date and time" cover only on them (2026-11-17).
+ */
+function focusEvents(box: HTMLElement, way: 'in' | 'out'): void {
+  const [own, bubbling] = way === 'in' ? ['focus', 'focusin'] : ['blur', 'focusout'];
+  box.dispatchEvent(new FocusEvent(own, { bubbles: false }));
+  box.dispatchEvent(new FocusEvent(bubbling, { bubbles: true }));
+}
+
+/** A label the site lays over its date box while the box is empty ("Select date and time", NTPC), still showing. */
+function coverOver(box: HTMLInputElement): HTMLElement | null {
+  if (!box.id) return null;
+  const label = document.querySelector<HTMLElement>(`label[for="${CSS.escape(box.id)}"]`);
+  if (!label || !isVisible(label)) return null;
+  const a = label.getBoundingClientRect();
+  const b = box.getBoundingClientRect();
+  return a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom ? label : null;
+}
+
+/**
+ * A date written into Chrome's own date box, with the events a person's choice would give. Looked at
+ * again a moment later: a site that empties the box once more (after another box changed) gets it again.
+ */
+async function setNativeDate(box: HTMLInputElement, field: string, value: string): Promise<{ message: string; warn: boolean }> {
   const iso = isoOf(value, box.type === 'datetime-local');
   if (!iso) throw new Error(`"${readable(field)}" needs a date and a time, and the bill gives "${value}" — pick it in the site's calendar yourself`);
-  if (box.value === iso) return { message: `${readable(field)} = ${value} (already on the site)`, warn: false };
-  box.focus({ preventScroll: true });
-  setNativeValue(box, iso);
-  box.dispatchEvent(new Event('input', { bubbles: true }));
-  box.dispatchEvent(new Event('change', { bubbles: true }));
-  box.blur();
+  if (box.value === iso && !coverOver(box)) return { message: `${readable(field)} = ${value} (already on the site)`, warn: false };
+  const write = () => {
+    box.focus({ preventScroll: true });
+    focusEvents(box, 'in');
+    setNativeValue(box, iso);
+    box.dispatchEvent(new Event('input', { bubbles: true }));
+    box.dispatchEvent(new Event('change', { bubbles: true }));
+    box.blur();
+    focusEvents(box, 'out');
+  };
+  write();
+  await sleep(700);
+  let again = false;
+  if (box.value !== iso) {
+    again = true;
+    write();
+    await sleep(700);
+  }
   const ok = box.value === iso;
   flash(box, ok ? OUTLINE.filled : OUTLINE.failed, 2500);
-  if (!ok) throw new Error(`${value} was given to the date box, but it holds "${box.value || 'nothing'}" — pick the date in the site's calendar yourself`);
-  return { message: `${readable(field)} = ${value}`, warn: false };
+  if (!ok) {
+    throw new Error(`${value} was given to the date box, but the site ${box.value ? `changed it to "${box.value}"` : 'emptied it again'} — pick the date in the site's calendar yourself`);
+  }
+  const cover = coverOver(box);
+  if (cover) {
+    return { message: `${readable(field)} = ${value} is in the box, but the site still shows "${textOf(cover)}" over it — click the box and check the date`, warn: true };
+  }
+  return { message: `${readable(field)} = ${value}${again ? ' (the site emptied it once; given again)' : ''}`, warn: false };
 }
 
 /**
@@ -1670,8 +1711,8 @@ async function setDateTime(field: string, value: string, id?: string): Promise<{
     if (shown) return { message: `${readable(field)}: the site filled it with "${shown}" and keeps it locked — the bill says ${value}; check it`, warn: true };
     throw new Error(`"${readable(field)}" is locked on the site and empty — the site may fill it from another box; if it stays empty, tell the developer`);
   }
-  if (norm(box.value) === value) return { message: `${readable(field)} = ${value} (already on the site)`, warn: false };
   if (isNativeDate(box)) return setNativeDate(box, field, value);
+  if (norm(box.value) === value) return { message: `${readable(field)} = ${value} (already on the site)`, warn: false };
 
   press(box);
   await sleep(PACE.part);

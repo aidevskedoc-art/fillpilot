@@ -20,10 +20,18 @@ function toDigits(text) {
   return String(text).replace(/[IlLi|!]/g, '1').replace(/[Oo]/g, '0');
 }
 
-/** Amounts are digits only, so every look-alike inside one is a digit. */
+/**
+ * Amounts are digits only, so every look-alike inside one is a digit.
+ * Every amount on these bills has paise, so when OCR loses the decimal point —
+ * "448 00" or "448,00" for 448.00 (BHEL, IP 132061, 2026-11-19) — the gap or
+ * comma before the last two digits is that point.
+ */
 function parseAmount(text) {
   if (!text) return null;
-  const s = toDigits(text)
+  const digits = toDigits(text).trim();
+  const lostPoint = /^(\d{1,3}(?:,\d{2,3})*|\d+)(?:\s*,\s*|\s+)(\d{2})$/.exec(digits);
+  if (lostPoint) return Number(`${lostPoint[1].replace(/,/g, '')}.${lostPoint[2]}`);
+  const s = digits
     .replace(/[\s'`]/g, '')
     .replace(/[^\d.,]/g, '');
   const m = /^(\d{1,3}(?:,\d{2,3})*|\d+)\.(\d{2})$/.exec(s);
@@ -116,25 +124,34 @@ function normalizeCode(raw, family = 'package') {
 }
 
 /**
- * The codes on a BHEL patient's bill (IP 132231, 2026-11-09), in two shapes:
- *   "E-1530"          an E code
- *   "3435(1000-30%)"  code 3435 at its base rate ₹1000 less 30% (the bill charges 700);
- *                     the closing bracket is often cut off by the column ("3462(28500-30%")
+ * The codes on a BHEL patient's bill (IP 132231, 2026-11-09; IP 132061, 2026-11-19), in two shapes:
+ *   "E-1530"          a letter code — E mostly, A for surgery ("A-170"); several on one line
+ *                     are joined by "+" ("E-1530+1381")
+ *   "3435(1000-30%)"  code 3435 at its base rate ₹1000 less 30% (the bill charges 700); codes
+ *                     charged together are joined by "+" ("950+951(30000-30%)"). The column
+ *                     often cuts the end off: the closing bracket ("3462(28500-30%"), or the
+ *                     whole discount ("950+951(30000") — then the discount is not known
  * compact: the code without spaces, in capitals. Digits are read as digits (OCR's I, L, O).
- * → normalizeCode's result (with baseRate and discountPct for the second shape), or null for any other code.
+ * → normalizeCode's result (with baseRate and discountPct — null when cut off — for the second
+ *   shape), or null for any other code.
  */
 function bhelCode(compact, raw) {
-  const e = /^E[-–—]([\dILO|!]{1,5})$/.exec(compact);
-  if (e) {
-    const digits = toDigits(e[1]);
-    return { code: `E-${digits}`, tariff: null, raw, valid: /^\d+$/.test(digits) };
+  const lettered = /^([A-Z])[-–—]([\dILO|!]{1,5}(?:\+(?:[A-Z][-–—])?[\dILO|!]{1,5})*)$/.exec(compact);
+  if (lettered) {
+    const pieces = lettered[2].split('+').map((p) => {
+      const [, letter, run] = /^(?:([A-Z])[-–—])?(.+)$/.exec(p);
+      return { letter, digits: toDigits(run) };
+    });
+    const code = `${lettered[1]}-${pieces.map((p) => (p.letter ? `${p.letter}-` : '') + p.digits).join('+')}`;
+    return { code, tariff: null, raw, valid: pieces.every((p) => /^\d+$/.test(p.digits)) };
   }
-  const d = /^([\dILO|!]{1,5})\(([\dILO|!,.]+)[-–—]([\dILO|!.]+)%\)?$/.exec(compact);
+  const d = /^([\dILO|!]{1,5}(?:\+[\dILO|!]{1,5})*)\(([\dILO|!,.]+)(?:[-–—]([\dILO|!.]+)%?\)?)?$/.exec(compact);
   if (!d) return null;
-  const code = toDigits(d[1]);
+  const codes = d[1].split('+').map(toDigits);
+  const code = codes.join('+');
   const baseRate = Number(toDigits(d[2]).replace(/,/g, ''));
-  const discountPct = Number(toDigits(d[3]));
-  const valid = /^\d+$/.test(code) && Number.isFinite(baseRate) && Number.isFinite(discountPct);
+  const discountPct = d[3] == null ? null : Number(toDigits(d[3]));
+  const valid = codes.every((c) => /^\d+$/.test(c)) && Number.isFinite(baseRate) && (discountPct == null || Number.isFinite(discountPct));
   return { code, tariff: null, raw, valid, ...(valid ? { baseRate, discountPct } : {}) };
 }
 
@@ -537,7 +554,8 @@ function parseFinalBill(pages) {
         };
         if (qtyNote) item.issues.push(qtyNote);
         if (code && !code.valid) item.issues.push(`Code "${code.raw}" may be misread`);
-        if (item.baseRate != null && item.amount != null) {
+        // A discount cut off by the column ("950+951(30000") cannot be checked.
+        if (item.baseRate != null && item.discountPct != null && item.amount != null) {
           // Charged to the rupee: 1063 less 30% is 744.10, the bill says 744.00.
           const discounted = round2(item.baseRate * item.qty * (100 - item.discountPct) / 100);
           if (Math.abs(discounted - item.amount) > item.qty) {
@@ -964,7 +982,8 @@ function parseSummaryBill(pagesIn) {
     totals.gross = categoriesSum;
     issues.push({ level: 'info', message: `Total amount not readable — using the sum of the charges, ${categoriesSum.toFixed(2)}`, page: totalsPage });
   } else if (!unreadableCharges && !sameAmount(totals.gross, categoriesSum)) {
-    issues.push({ level: 'error', message: `Charges add up to ${categoriesSum.toFixed(2)} but the total amount reads ${totals.gross.toFixed(2)}`, page: totalsPage });
+    // code: a claim with the final bill can settle it (summary-issues.js, lostLeadCharge).
+    issues.push({ level: 'error', code: 'charges-sum', message: `Charges add up to ${categoriesSum.toFixed(2)} but the total amount reads ${totals.gross.toFixed(2)}`, page: totalsPage });
   }
   if (totals.rounded != null && Math.abs(Math.round(totals.gross) - totals.rounded) > 1) {
     issues.push({ level: 'error', message: `Rounded total ${totals.rounded.toFixed(2)} does not match ${totals.gross.toFixed(2)}`, page: totalsPage });

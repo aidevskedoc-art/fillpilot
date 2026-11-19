@@ -1,6 +1,6 @@
 // npm run team-report -- [from] [to] [unit] — the dashboard's Team report as a
 // CSV file, without the dashboard: per person, bills read per site, PDFs,
-// pages, fills. Dates are YYYY-MM-DD, both days included; by default this month
+// pages, Excel files made, fills. Dates are YYYY-MM-DD, both days included; by default this month
 // so far. unit (HTC, SMJ, SEC, MLK): only that unit's people; by default all.
 //   npm.cmd run team-report -- 2026-10-01 2026-10-31
 //   npm.cmd run team-report -- 2026-10-01 2026-10-31 SMJ
@@ -31,9 +31,11 @@ function midnight(text, name, addDays = 0) {
 
   const { rows } = await teamReport(from, to, unit);
 
-  const head = ['Person', 'Username', 'Unit', 'TGNPDCL', 'PM-JAY', 'Coal India', 'BHEL', 'Bills', 'PDFs', 'Pages', 'Other PDFs', 'Fills', 'Steps done', 'Failed', 'Last active'];
+  const head = ['Person', 'Username', 'Unit', 'TGNPDCL', 'PM-JAY', 'Coal India', 'BHEL', 'Bills', 'PDFs', 'Pages',
+    'SPDCL Excel', 'TG Transco Excel', 'TGNPDCL pharmacy Excel', 'Excel files', 'Other PDFs', 'Fills', 'Steps done', 'Failed', 'Last active'];
   const lines = rows.map((u) => [
-    u.fullName, u.username, u.unit ?? '', u.bills.tgnpdcl, u.bills.pmjay, u.bills.cil, u.bills.bhel, u.bills.total, u.pdfs, u.pages, u.uploads,
+    u.fullName, u.username, u.unit ?? '', u.bills.tgnpdcl, u.bills.pmjay, u.bills.cil, u.bills.bhel, u.bills.total, u.pdfs, u.pages,
+    u.excels.spdcl, u.excels.tgtransco, u.excels.tgnpdclPharmacy, u.excels.total, u.uploads,
     u.fills, u.stepsDone, u.stepsFailed, u.lastActive ? new Date(u.lastActive).toLocaleString('en-IN') : 'Never',
   ]);
   const cell = (v) => `"${String(v).replace(/"/g, '""')}"`;
@@ -47,10 +49,11 @@ function midnight(text, name, addDays = 0) {
   console.log(`\nFillPilot team report${unit ? `, unit ${unit}` : ''}, ${fromText} to ${toText}\n`);
   console.table(rows.map((u) => ({
     Person: u.fullName, Unit: u.unit ?? '', TGNPDCL: u.bills.tgnpdcl, 'PM-JAY': u.bills.pmjay, 'Coal India': u.bills.cil, BHEL: u.bills.bhel,
-    PDFs: u.pdfs, Fills: u.fills, Failed: u.stepsFailed,
+    PDFs: u.pdfs, Excel: u.excels.total, Fills: u.fills, Failed: u.stepsFailed,
   })));
   console.log(`Bills read: ${sum((r) => r.bills.total)} (TGNPDCL ${sum((r) => r.bills.tgnpdcl)}, PM-JAY ${sum((r) => r.bills.pmjay)}, Coal India ${sum((r) => r.bills.cil)}, BHEL ${sum((r) => r.bills.bhel)})`);
-  console.log(`PDFs: ${sum((r) => r.pdfs)} (${sum((r) => r.pages)} pages) · Fills: ${sum((r) => r.fills)} · People who used it: ${rows.filter((r) => r.bills.total || r.fills || r.uploads).length} of ${rows.length}`);
+  console.log(`Excel files made: ${sum((r) => r.excels.total)} (SPDCL ${sum((r) => r.excels.spdcl)}, TG Transco ${sum((r) => r.excels.tgtransco)}, TGNPDCL pharmacy ${sum((r) => r.excels.tgnpdclPharmacy)})`);
+  console.log(`PDFs: ${sum((r) => r.pdfs)} (${sum((r) => r.pages)} pages) · Fills: ${sum((r) => r.fills)} · People who used it: ${rows.filter((r) => r.bills.total || r.excels.total || r.fills || r.uploads).length} of ${rows.length}`);
   console.log(`\nSaved: ${file}`);
   await db.pool.end();
 })().catch(async (err) => {

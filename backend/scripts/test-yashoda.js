@@ -82,6 +82,8 @@ check('invoice number: letters and digits by place', ['1CO6077879', 'IC06077879'
 check('amount Indian grouping', parseAmount('2,01,742.72'), 201742.72);
 check('amount OCR i → 1', parseAmount('i, 575.00'), 1575);
 check('amount unreadable', parseAmount('1,5?5.0'), null);
+// IP 132061 (2026-11-19): OCR lost the decimal point of "448.00" — the gap or comma before the paise is it.
+check('amount: lost decimal point', ['448 00', '448,00', '2,164 00', '6,42,066 38', '44800', '1,234'].map(parseAmount), [448, 448, 2164, 642066.38, null, null]);
 check('quantity', parseQuantity('15 Time(s) x 45.00'), { qty: 15, unit: 'Time', rate: 45 });
 check('quantity OCR-spoilt is not parsed (the bill reader then uses amount ÷ rate)', parseQuantity('2O Time(s) X 40.00').qty ?? null, null);
 {
@@ -357,6 +359,37 @@ check('quantity OCR-spoilt is not parsed (the bill reader then uses amount ÷ ra
   check('tgnpdcl: an unreadable summary amount is not compared as "vs summary bill null"',
     buildTgnpdclClaim({ final: finalFor(3500), summary: twoUnread }).checks.filter((c) => /vs summary bill null/.test(c.message)), []);
 
+  // A BHEL patient's summary (IP 132061, 2026-11-19): PHARMACY 6,42,066.38 read as 42,066.38, so the charges fall
+  // 6,00,000 short of the total. The summary alone cannot tell which charge it was; the final bill's PHARMACY can.
+  const lakhLost = (pharmacyName) => parseSummaryBill([{ page: 1, width: 600, lines: [
+    L(800, [100, 'BILL OF SUPPLY / INVOICE NO: ICO6079553']),
+    L(780, [50, 'IP NO: 1']),
+    L(760, [50, 'Description of Healthcare Services']),
+    L(740, [50, 'ROOM RENT'], [500, '15,540.00']),
+    L(730, [50, 'CLINICAL BIOCHEMISTRY'], [500, '44,128.00']),
+    L(720, [50, pharmacyName], [500, '42,066.38']),
+    L(700, [300, 'TOTAL AMOUNT:'], [500, '7,01,734.38']),
+  ] }]);
+  const lakhFinal = (pharmacy) => ({
+    patient: { ipNo: '1' }, issues: [], totals: { grandTotal: 59668 + pharmacy, netAmount: Math.round(59668 + pharmacy) },
+    sections: [
+      { name: 'ROOM RENT', groups: [{ name: 'ROOM RENT', items: [], subTotal: 15540 }] },
+      { name: 'LABORATORY', groups: [{ name: 'CLINICAL BIOCHEMISTRY', items: [], subTotal: 44128 }] },
+      { name: 'PHARMACY', groups: [{ name: 'PHARMACY', items: [], subTotal: pharmacy }] },
+    ],
+  });
+  check('summary: a charge that lost its lakhs is a wrong-total error the claim can settle', lakhLost('PHARMACY').issues.map((i) => [i.level, i.code ?? null]), [['error', 'charges-sum']]);
+  const settledSummary = lakhLost('PHARMACY');
+  check('claim: the final bill settles it — an info line, the summary charge corrected',
+    [summaryChecks(buildBhelClaim({ final: lakhFinal(642066.38), summary: settledSummary })), settledSummary.categories.map((c) => [c.name, c.amount])], [[[
+      'info', 'Summary bill: PHARMACY read as 42066.38 — its first digits were lost in reading; the final bill has 642066.38, which makes the charges add up to the total amount 701734.38 — used',
+    ]], [['ROOM RENT', 15540], ['CLINICAL BIOCHEMISTRY', 44128], ['PHARMACY', 642066.38]]]);
+  const leftInName = lakhLost('PHARMACY 6');
+  check('claim: the lost digit left at the end of the name — the name is put right too',
+    [summaryChecks(buildTgnpdclClaim({ final: lakhFinal(642066.38), summary: leftInName })).map(([level]) => level), leftInName.categories[2]], [['info'], { name: 'PHARMACY', amount: 642066.38, amountRaw: '42,066.38', page: 1, corrected: true }]);
+  check('claim: the final bill does not close the gap — the error stays',
+    summaryChecks(buildBhelClaim({ final: lakhFinal(542066.38), summary: lakhLost('PHARMACY') })).map(([level]) => level), ['error']);
+
   // The client's bill (IP 130007, 2026-11-02), its combined-code lines: each code's share is its rate on its own line of the bill.
   const combinedBill = parseFinalBill([{ page: 1, width: 600, lines: [
     L(800, [10, 'Name : MRS. TEST'], [480, 'IP No: 1']),
@@ -547,6 +580,11 @@ check('quantity OCR-spoilt is not parsed (the bill reader then uses amount ÷ ra
     const r = normalizeCode(c);
     return [r.code, r.valid, r.baseRate ?? null, r.discountPct ?? null];
   }), [['E-1530', true, null, null], ['E-1530', true, null, null], ['1417', true, 1063, 30], ['3435', true, 1000, 30]]);
+  // IP 132061 (2026-11-19): an A code, codes joined by "+", and a discount the column cut off.
+  check('BHEL codes: A codes, combined codes, discount cut off', ['A-170', 'E-1530+1381', 'E-1530+E-138I', '950+951(30000', '950+951(30000-30%)', '926(2000-30%'].map((c) => {
+    const r = normalizeCode(c);
+    return [r.code, r.valid, r.baseRate ?? null, r.discountPct ?? null];
+  }), [['A-170', true, null, null], ['E-1530+1381', true, null, null], ['E-1530+E-1381', true, null, null], ['950+951', true, 30000, null], ['950+951', true, 30000, 30], ['926', true, 2000, 30]]);
   const bhelBill = parseFinalBill([{ page: 1, width: 595, lines: [
     L(810, [80, 'Name : DR SUREKHA J'], [420, 'IP No: 132231']),
     L(790, [10, '1. LABORATORY']),
@@ -563,6 +601,26 @@ check('quantity OCR-spoilt is not parsed (the bill reader then uses amount ÷ ra
   ], [[
     ['2026-10-12', 'ACTIVATED PARTIAL THROMOBOPLASTIN TIME (APTT)', 'E-354', null, 315], ['2026-10-13', 'CELL COUNT - CSF', '1417', 1063, 744],
   ], []]);
+  // IP 132061 (2026-11-19): CRP "448.00" read as "448 00", a combined code with its discount cut off, an A code.
+  const bhel132061 = parseFinalBill([{ page: 1, width: 595, lines: [
+    L(810, [80, 'Name : MR. TEST'], [420, 'IP No: 132061']),
+    L(790, [10, '1. BED SIDE PROCEDURE CHARGES']),
+    L(780, [50, 'PERCUTANEOUS TRACHEOSTOMY'], [396, '950+951(30000'], [511, '21,000.00']),
+    L(775, [322, 'Sub Total...'], [511, '21,000.00']),
+    L(770, [10, '2. LABORATORY']),
+    L(765, [10, 'CLINICAL BIOCHEMISTRY']),
+    L(760, [50, 'C REACTIVE PROTEIN ( CRP)'], [396, 'E-1134'], [511, '448 00']),
+    L(755, [50, 'C REACTIVE PROTEIN ( CRP)'], [396, 'E-1134'], [511, '448 00']),
+    L(750, [50, 'COMPLETE HAEMOGRAM'], [396, 'E-1530+1381'], [511, '329.00']),
+    L(745, [322, 'Sub Total...'], [511, '1,225.00']),
+    L(740, [10, '3. SURGERY CHARGES']),
+    L(735, [50, 'Left Trochanteric and'], [396, 'A-170'], [511, '10,270.00']),
+    L(730, [322, 'Sub Total...'], [511, '10,270.00']),
+    L(725, [322, 'Grand Total...'], [511, '32,495.00']),
+  ] }]);
+  check('BHEL final bill IP 132061: amounts without their point, A / combined / cut-off codes — no problems', [
+    bhel132061.sections.flatMap((s) => s.groups.flatMap((g) => g.items.map((i) => [i.code, i.amount]))), bhel132061.issues,
+  ], [[['950+951', 21000], ['E-1134', 448], ['E-1134', 448], ['E-1530+1381', 329], ['A-170', 10270]], []]);
 }
 
 // Claim rules on hand-made bills (pure — no PDFs, no OCR, no patient data)

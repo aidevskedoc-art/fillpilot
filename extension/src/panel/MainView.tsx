@@ -3,7 +3,7 @@ import type { AllowedSite, DocumentDto, MatchResponse, User } from '../../../web
 import type { FieldDescriptor } from '../../../web/projects/shared/src/page-contract';
 import { confidenceSeverity, pct } from '../../../web/projects/shared/src/format';
 import { api, messageOf } from './api';
-import { ActiveTab, bridge } from './page-bridge';
+import { ActiveTab, bridge, siteKey } from './page-bridge';
 import { ReviewRow, toRow } from './review-model';
 import { GuideOverlay } from './Guide';
 import {
@@ -152,9 +152,10 @@ export function Main({ user, onLogout }: { user: User; onLogout: () => void }) {
     };
   }, [run, loadDocs, refreshTab]);
 
+  // The same website with or without "www.", http or https, any port, is the approved site.
   const site = useMemo(() => {
-    const origin = tab?.url?.origin;
-    return origin ? sites.find((s) => s.origin === origin) ?? null : null;
+    const key = siteKey(tab?.url);
+    return key ? sites.find((s) => siteKey(s.origin) === key) ?? null : null;
   }, [tab, sites]);
   const siteState: SiteState = !tab ? 'no-tab' : !tab.url ? 'unknown' : site ? 'ready' : 'not-approved';
 
@@ -181,10 +182,10 @@ export function Main({ user, onLogout }: { user: User; onLogout: () => void }) {
         const now = await bridge.activeTab();
         setTab(now);
         resetReview();
-        // Access is given to the approved address only: a tab on any other one (http/https, "www.", a port) stays unreadable.
+        // Access covers the site with and without "www.", http and https: a tab still unreadable is on another website.
         if (now && !now.url) {
-          setError(`Access was given to ${s.origin}, but this tab is on a different address, so FillPilot still cannot read it. `
-            + `The address bar must begin exactly with ${s.origin} — if it does not (http or https, "www.", a port number), that address has to be approved on the server.`);
+          setError(`Access was given to ${s.displayName} (${siteKey(s.origin) ?? hostOf(s.origin)}, with or without "www."), but this tab is on another website, `
+            + `so FillPilot cannot read it. Open ${siteKey(s.origin) ?? hostOf(s.origin)} in this tab, or press Enable on the website this tab is on.`);
         }
       } finally {
         setEnabling(null);

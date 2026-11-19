@@ -1,0 +1,27 @@
+# FillPilot server: bill reading for the Chrome extension, and the dashboard, on port 4100.
+# Installed by install.sh as /etc/systemd/system/fillpilot.service. Settings: /etc/fillpilot/fillpilot.env
+# (the server reads them as /opt/fillpilot/backend/.env). Its messages: journalctl -u fillpilot
+[Unit]
+Description=FillPilot server (bill reading, dashboard)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=fillpilot
+Group=fillpilot
+WorkingDirectory=/opt/fillpilot/backend
+Environment=NODE_ENV=production
+ExecStart=/opt/fillpilot/node/bin/node src/server.js
+Restart=on-failure
+RestartSec=5
+
+# It writes only its uploads (/var/lib/fillpilot) and OCR's page images (a private /tmp, deleted straight away).
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=full
+ProtectHome=true
+ReadWritePaths=/var/lib/fillpilot
+
+[Install]
+WantedBy=multi-user.target
