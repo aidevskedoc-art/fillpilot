@@ -107,22 +107,62 @@ chown -R fillpilot:fillpilot "$DATA"
 chmod 750 "$DATA"
 
 say "OCR (reading scanned bills)"
-ocr_ok=1
+# The server's own Tesseract when it has one with English; else the one in the package
+# (tesseract/<ubuntu codename>/*.deb), unpacked into $APP/tesseract only — no apt, no internet,
+# nothing changed on the system. The backend runs $APP/tesseract/tesseract when that exists.
 # (Outputs are read whole, never cut short, so no pipe ends early under "pipefail".)
-if ! command -v tesseract >/dev/null; then
-  ocr_ok=0
-  echo "WARNING: Tesseract is not installed — scanned bills cannot be read."
+ocr_ok=0
+bundle="$APP/tesseract"
+has_eng() { printf '%s\n' "$("$1" --list-langs 2>&1 || true)" | grep -x eng >/dev/null; }
+rm -rf "$bundle/root" "$bundle/tesseract"
+if command -v tesseract >/dev/null && has_eng tesseract; then
+  ocr_ok=1
+  echo "the server's own: $(tesseract --version 2>&1 | sed -n 1p || true)"
+elif [ -d "$bundle" ]; then
+  codename="$( . /etc/os-release 2>/dev/null && printf '%s' "${VERSION_CODENAME:-}" || true )"
+  arch="$(dpkg --print-architecture 2>/dev/null || true)"
+  if [ -z "$codename" ] || [ ! -d "$bundle/$codename" ]; then
+    echo "WARNING: the package has Tesseract for Ubuntu $(cd "$bundle" && ls -d */ 2>/dev/null | tr -d / | tr '\n' ' ')— this server is '${codename:-not Ubuntu}'."
+    echo "  Build the package for it (TESSERACT_UBUNTU=$codename), or install Tesseract: sudo apt install tesseract-ocr tesseract-ocr-eng"
+  elif [ "$arch" != amd64 ] || ! command -v dpkg-deb >/dev/null; then
+    echo "WARNING: the package's Tesseract is for 64-bit (amd64) Ubuntu with dpkg-deb; this server is '${arch:-unknown}'."
+  else
+    mkdir -p "$bundle/root"
+    for deb in "$bundle/$codename"/*.deb; do
+      dpkg-deb -x "$deb" "$bundle/root" || fail "could not unpack $deb"
+    done
+    eng="$(find "$bundle/root/usr/share" -name eng.traineddata -print 2>/dev/null || true)"
+    eng="$(printf '%s\n' "$eng" | sed -n 1p)"
+    libs="$(find "$bundle/root" -name '*.so*' \( -type f -o -type l \) -printf '%h\n' 2>/dev/null | sort -u | tr '\n' ':' || true)"
+    libs="${libs%:}"
+    if [ -z "$eng" ] || [ ! -x "$bundle/root/usr/bin/tesseract" ]; then
+      echo "WARNING: the package's Tesseract for $codename is incomplete (no usr/bin/tesseract or eng.traineddata)."
+    else
+      cat > "$bundle/tesseract" <<EOF
+#!/bin/sh
+# Written by install.sh: the Tesseract that came with the FillPilot package (Ubuntu $codename).
+LD_LIBRARY_PATH='$libs'\${LD_LIBRARY_PATH:+:\$LD_LIBRARY_PATH}
+TESSDATA_PREFIX='$(dirname "$eng")'
+export LD_LIBRARY_PATH TESSDATA_PREFIX
+exec '$bundle/root/usr/bin/tesseract' "\$@"
+EOF
+      chmod 755 "$bundle/tesseract"
+      chown -R root:root "$bundle"
+      if has_eng "$bundle/tesseract"; then
+        ocr_ok=1
+        echo "the package's own (Ubuntu $codename): $("$bundle/tesseract" --version 2>&1 | sed -n 1p || true)"
+      else
+        echo "WARNING: the package's Tesseract does not run here. What it says:"
+        "$bundle/tesseract" --list-langs 2>&1 | sed -n 1,5p || true
+        rm -f "$bundle/tesseract"
+      fi
+    fi
+  fi
+fi
+if [ "$ocr_ok" -eq 0 ] && [ ! -d "$bundle" ]; then
+  echo "WARNING: Tesseract with English (eng) is not installed, and this package has none — scanned bills cannot be read."
   echo "  Ubuntu/Debian: sudo apt install tesseract-ocr tesseract-ocr-eng"
   echo "  RHEL/Rocky/Alma: sudo dnf install tesseract tesseract-langpack-eng   (EPEL may be needed)"
-else
-  langs="$(tesseract --list-langs 2>&1 || true)"
-  if printf '%s\n' "$langs" | grep -x eng >/dev/null; then
-    tesseract --version 2>&1 | sed -n 1p || true
-  else
-    ocr_ok=0
-    echo "WARNING: Tesseract has no English language data (eng)."
-    echo "  Ubuntu/Debian: sudo apt install tesseract-ocr-eng    RHEL: sudo dnf install tesseract-langpack-eng"
-  fi
 fi
 
 say "Service 'fillpilot'"

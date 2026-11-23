@@ -8,6 +8,7 @@
 #   node/bin/node              the Node.js runtime — nothing to install on the server
 #   backend/                   the server: code, database schema, admin scripts, its modules for Linux
 #   web/dist/dashboard/browser the built dashboard, served by the backend at http://<server>:4100/
+#   tesseract/<ubuntu>/*.deb   Tesseract OCR for Ubuntu 22.04 / 24.04 — unpacked by install.sh, no apt needed
 #   install.sh                 installs or upgrades it as the systemd service "fillpilot"
 #   fillpilot.service          that service
 #   fillpilot.env.example      the settings template (install.sh copies it to /etc/fillpilot/fillpilot.env)
@@ -40,6 +41,10 @@ rm -rf "$out/backend/node_modules/@napi-rs/canvas-linux-x64-musl"
 
 # The dashboard.
 cp -r "$dashboard" "$out/web/dist/dashboard/"
+
+# Tesseract (OCR for scanned bills) as Ubuntu's own packages, for servers with no internet:
+# install.sh unpacks the set for the server's release into the program folder. TESSERACT_UBUNTU picks the releases.
+node "$here/fetch-tesseract.js" "$out/tesseract"
 
 # The Node.js runtime this was built and tested with.
 node_bin="$(command -v node)"

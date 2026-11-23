@@ -12,19 +12,23 @@ rem    fillpilot-server-linux.tar.gz.sha256    its checksum: copy it too (sha256
 rem    fillpilot\                              the same, unpacked (to copy folder by folder instead)
 rem  On the server: release\fillpilot\SERVER-SETUP.md
 rem
-rem  Needs: Node.js and npm on this PC, internet for npm. The server's own Node.js runs it there.
+rem  Needs: Node.js and npm on this PC, internet for npm and Ubuntu's package mirror (Tesseract).
+rem  The server's own Node.js runs it there; Tesseract comes in the package (tesseract\).
 rem ===========================================================================
 setlocal
 cd /d "%~dp0.."
 set "ROOT=%CD%"
 set "OUT=%ROOT%\release\fillpilot"
+rem Which Ubuntu releases the bundled Tesseract is for (codenames): jammy = 22.04, noble = 24.04, focal = 20.04.
+rem Only the server's own:  set TESSERACT_UBUNTU=noble  before running this.
+if not defined TESSERACT_UBUNTU set "TESSERACT_UBUNTU=jammy noble"
 
 echo.
 if /i "%~1"=="--no-web" (
-  echo [1/6] Using the dashboard already built in web\dist ...
+  echo [1/7] Using the dashboard already built in web\dist ...
   goto :webdone
 )
-echo [1/6] Building the web dashboard ...
+echo [1/7] Building the web dashboard ...
 cd /d "%ROOT%\web"
 if not exist node_modules (
   call npm ci --no-audit --no-fund || goto :fail
@@ -37,7 +41,7 @@ if not exist "%ROOT%\web\dist\dashboard\browser\index.html" (
 )
 
 echo.
-echo [2/6] Putting the package folder together ...
+echo [2/7] Putting the package folder together ...
 cd /d "%ROOT%"
 if exist "%OUT%" rmdir /s /q "%OUT%"
 if exist "%OUT%" (
@@ -57,7 +61,7 @@ rem Not used on a Linux server: Windows' OCR, and the portable no-database reade
 del /q "%OUT%\backend\src\ocr\windows.js" "%OUT%\backend\src\ocr\windows-ocr.ps1" "%OUT%\backend\src\reader-server.js" 2>nul
 
 echo.
-echo [3/6] Installing the backend's libraries for Linux ...
+echo [3/7] Installing the backend's libraries for Linux ...
 cd /d "%OUT%\backend"
 call npm ci --omit=dev --os=linux --cpu=x64 --libc=glibc --no-audit --no-fund || goto :fail
 if exist node_modules\@napi-rs\canvas-linux-x64-musl rmdir /s /q node_modules\@napi-rs\canvas-linux-x64-musl
@@ -67,18 +71,23 @@ if not exist node_modules\@napi-rs\canvas-linux-x64-gnu (
 )
 
 echo.
-echo [4/6] Adding the install files ...
+echo [4/7] Adding Tesseract OCR, so the server needs no apt or internet (Ubuntu: %TESSERACT_UBUNTU%) ...
+cd /d "%ROOT%"
+node "%ROOT%\deploy\linux\fetch-tesseract.js" "%OUT%\tesseract" || goto :tessfail
+
+echo.
+echo [5/7] Adding the install files ...
 cd /d "%ROOT%"
 node "%ROOT%\deploy\linux\finish-package.js" prepare || goto :fail
 
 echo.
-echo [5/6] Packing ...
+echo [6/7] Packing ...
 cd /d "%ROOT%\release"
 del /q fillpilot-server-linux.tar.gz fillpilot-server-linux.tar.gz.sha256 2>nul
 tar -czf fillpilot-server-linux.tar.gz fillpilot || goto :fail
 
 echo.
-echo [6/6] Checksum ...
+echo [7/7] Checksum ...
 node "%ROOT%\deploy\linux\finish-package.js" checksum || goto :fail
 
 echo.
@@ -99,6 +108,17 @@ echo.
 echo *** The dashboard build stopped. If it said "The service was stopped", this PC's security software
 echo     stopped the build tool [esbuild]. Run this again, or - if web\dist already holds a good build -
 echo     run:  deploy\build-linux-package.cmd --no-web
+endlocal
+exit /b 1
+
+:tessfail
+echo.
+echo *** Tesseract could not be downloaded from Ubuntu - see the message above. Run this again
+echo     (finished downloads are kept in release\tesseract-cache), or try another mirror:
+echo     set UBUNTU_MIRROR=https://mirrors.edge.kernel.org/ubuntu
+echo     No internet here: run deploy\linux\fetch-tesseract.js on a PC that has it
+echo     (node fetch-tesseract.js tesseract), bring the "tesseract" folder back, then
+echo     set TESSERACT_FROM=^<that folder^>  and run this again.
 endlocal
 exit /b 1
 

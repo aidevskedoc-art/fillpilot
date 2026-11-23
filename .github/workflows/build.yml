@@ -102,6 +102,25 @@ jobs:
               if (png.length < 50) throw new Error('the canvas did not render');
               console.log('pdfjs and canvas load and render');
             }).catch((err) => { console.error(err); process.exit(1); });"
+      - name: Check the bundled Tesseract unpacks and reads text (this runner's Ubuntu release)
+        run: |
+          . /etc/os-release
+          set=release/fillpilot/tesseract/$VERSION_CODENAME
+          [ -d "$set" ] || { echo "The package has no Tesseract for Ubuntu $VERSION_CODENAME"; exit 1; }
+          b=/tmp/tess-bundle && rm -rf $b && mkdir -p $b
+          for deb in "$set"/*.deb; do dpkg-deb -x "$deb" $b; done
+          export LD_LIBRARY_PATH="$(find $b -name '*.so*' \( -type f -o -type l \) -printf '%h\n' | sort -u | paste -sd:)"
+          export TESSDATA_PREFIX="$(dirname "$(find $b/usr/share -name eng.traineddata | head -n 1)")"
+          (cd release/fillpilot/backend && ../node/bin/node -e "
+            const { createCanvas } = require('@napi-rs/canvas');
+            const c = createCanvas(900, 200);
+            const g = c.getContext('2d');
+            g.fillStyle = '#fff'; g.fillRect(0, 0, 900, 200);
+            g.fillStyle = '#000'; g.font = '56px sans-serif'; g.fillText('TOTAL AMOUNT 12345', 30, 120);
+            require('fs').writeFileSync('/tmp/tess-test.png', c.toBuffer('image/png'));")
+          out="$($b/usr/bin/tesseract /tmp/tess-test.png stdout -l eng --psm 6)"
+          echo "Tesseract read: $out"
+          echo "$out" | grep -q 12345 || { echo "The bundled Tesseract did not read the test image"; exit 1; }
       - name: Start the packaged server and check it answers (API and dashboard)
         working-directory: release/fillpilot/backend
         env:

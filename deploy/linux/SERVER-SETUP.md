@@ -16,7 +16,7 @@ the new server's address (step 6).
 |---|---|
 | Server | 64-bit (x86_64) Linux with systemd and glibc 2.28 or newer: Ubuntu 20.04+, Debian 11+, RHEL / Rocky / Alma 8+. Suggested: 2 CPUs, 4 GB RAM (reading scanned bills is the heavy part), 1 GB free disk. |
 | Node.js | Version 20 or newer (24 recommended), installed system-wide — `node --version`. A package built on GitHub carries its own and uses that instead. A Node.js installed with nvm in someone's home folder cannot be used by the service. |
-| OCR | Tesseract with English data, to read scanned bills: `sudo apt install tesseract-ocr tesseract-ocr-eng` (Ubuntu/Debian) or `sudo dnf install tesseract tesseract-langpack-eng` (RHEL family, EPEL may be needed). |
+| OCR | Tesseract with English data, to read scanned bills. **On Ubuntu 22.04 or 24.04 nothing is needed:** the package brings Ubuntu's own Tesseract and `install.sh` unpacks it into the program folder (no apt, no internet, nothing else on the system changes). If the server already has Tesseract with English, that one is used. Other systems: `sudo apt install tesseract-ocr tesseract-ocr-eng` (Ubuntu/Debian) or `sudo dnf install tesseract tesseract-langpack-eng` (RHEL family, EPEL may be needed). |
 | Database | The FillPilot database the current server uses. The database admin adds **this server's address** to `pg_hba.conf` for that database and user. |
 | Network | This server → PostgreSQL (5432). The team's PCs → this server, TCP **4100**. |
 | Package | `fillpilot-server-linux.tar.gz` — on GitHub: Actions → **Build** → the latest run → Artifacts → `fillpilot-server-linux` (the download is a .zip that holds the .tar.gz). |
@@ -40,7 +40,7 @@ Running it from that folder itself installs it in place.
 
 | Where | What |
 |---|---|
-| `/opt/fillpilot` | the program (server and dashboard; `node/bin/node` is the Node.js it runs on) |
+| `/opt/fillpilot` | the program (server and dashboard; `node/bin/node` is the Node.js it runs on; `tesseract/tesseract` the OCR it runs, when the server has no Tesseract of its own) |
 | `/etc/fillpilot/fillpilot.env` | its settings, including the database password — `root:fillpilot`, mode 640 |
 | `/var/lib/fillpilot/storage` | PDFs uploaded in the dashboard's any-PDF mode (deleted after `RETENTION_DAYS`) |
 | service `fillpilot` | runs as the system user `fillpilot`, starts at boot, restarts if it stops |
@@ -147,7 +147,7 @@ sudo systemctl start fillpilot
 | `connect ETIMEDOUT` / `ECONNREFUSED` (port 5432) | `PGHOST` / `PGPORT`, or a firewall between this server and the database. |
 | `… does not support SSL` / `… requires SSL` | `PGSSL=false` / `PGSSL=true`. |
 | `Port 4100 is in use by another program` | Free the port, or set `PORT` (then the team's address changes too). |
-| The panel says `Tesseract is not installed on this server` | Install Tesseract with English data (section 1), then restart. |
+| The panel says `Tesseract is not installed on this server` | Run the package's `sudo ./install.sh` again and read its **OCR** part: it says which Tesseract it set up, or why the bundled one does not fit this server (another Ubuntu release, not amd64). Or install Tesseract with English data (section 1). Then restart. |
 
 ## 10. Backups and removal
 

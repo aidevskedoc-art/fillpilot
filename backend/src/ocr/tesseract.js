@@ -8,7 +8,9 @@
 // different ones. Check a server with `node scripts/read-bills.js` before
 // relying on it.
 //
-//   TESSERACT_CMD   the program (default "tesseract")
+//   TESSERACT_CMD   the program (default: <program>/tesseract/tesseract — the Tesseract the
+//                   Linux package brings, which install.sh sets up when the server has none —
+//                   else "tesseract" from the PATH)
 //   TESSERACT_LANG  language data to use (default "eng")
 //   TESSERACT_PSM   page segmentation mode (default 6: one block of text —
 //                   keeps the columns of a bill on their lines)
@@ -19,7 +21,9 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 
-const CMD = process.env.TESSERACT_CMD || 'tesseract';
+const BUNDLED = path.resolve(__dirname, '..', '..', '..', 'tesseract', 'tesseract');
+const CMD = process.env.TESSERACT_CMD || (fs.existsSync(BUNDLED) ? BUNDLED : 'tesseract');
+const NOT_INSTALLED = 'Tesseract is not installed on this server — run the FillPilot package\'s install.sh again (it sets up the Tesseract inside it), or: sudo apt install tesseract-ocr tesseract-ocr-eng';
 const LANG = process.env.TESSERACT_LANG || 'eng';
 const PSM = process.env.TESSERACT_PSM || '6';
 const TIMEOUT_MS = 120000;
@@ -63,7 +67,7 @@ function recognizePng(png) {
         fs.promises.unlink(imagePath).catch(() => {});
         if (err) {
           reject(new Error(err.code === 'ENOENT'
-            ? 'Tesseract is not installed on this server (Ubuntu: sudo apt install tesseract-ocr).'
+            ? NOT_INSTALLED
             : `Tesseract failed: ${err.message.split('\n')[0]}`));
           return;
         }
@@ -77,7 +81,7 @@ function recognizePng(png) {
 function version() {
   return new Promise((resolve, reject) => {
     execFile(CMD, ['--version'], { timeout: 15000 }, (err, stdout, stderr) => {
-      if (err) reject(new Error(err.code === 'ENOENT' ? 'Tesseract is not installed on this server (Ubuntu: sudo apt install tesseract-ocr).' : err.message));
+      if (err) reject(new Error(err.code === 'ENOENT' ? NOT_INSTALLED : err.message));
       else resolve(String(stdout || stderr).split(/\r?\n/)[0]);
     });
   });
