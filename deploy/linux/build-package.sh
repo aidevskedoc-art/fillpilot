@@ -30,7 +30,7 @@ mkdir -p "$out/backend/scripts" "$out/web/dist/dashboard" "$out/node/bin"
 # The backend: its code (with the Excel templates), the schema, and the admin scripts run on a server.
 cp -r "$root/backend/src" "$root/backend/sql" "$out/backend/"
 cp "$root/backend/package.json" "$root/backend/package-lock.json" "$out/backend/"
-for script in reset-admin.js team-report.js allow-site.js diagnose-login.js; do
+for script in reset-admin.js team-report.js allow-site.js diagnose-login.js ocr-dump.js; do
   cp "$root/backend/scripts/$script" "$out/backend/scripts/"
 done
 # Not used on a Linux server: Windows' OCR, and the portable no-database reader (package/).

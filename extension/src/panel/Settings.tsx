@@ -74,7 +74,7 @@ export function Settings({ onClose, onServerChange, signedIn = false }: { onClos
               e.preventDefault();
               change(draft);
             }}
-            placeholder="http://192.168.1.20:4100"
+            placeholder="https://192.152.21.8:4100"
             spellCheck={false}
             autoFocus
             aria-label="Server address"
@@ -132,6 +132,7 @@ export function Settings({ onClose, onServerChange, signedIn = false }: { onClos
           {local
             ? 'The sign-in and the activity record; the open bill only until the browser closes'
             : 'The sign-in and the open bill, only until the browser closes'}
+          {' '}— and your username and password, if "Remember" was ticked when you signed in
         </span>
         <span className="muted">Version</span>
         <span>FillPilot {chrome.runtime.getManifest().version}</span>

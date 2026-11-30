@@ -49,6 +49,7 @@ const STORAGE: Record<'server' | 'reader', [string, string, string][]> = {
     ['Accounts and approved websites', 'Server database (PostgreSQL)', 'Until an administrator removes them'],
     ['Fill records: who, when, which tab, how each step went — no patient names', 'Server database (PostgreSQL)', 'Kept, for support'],
     ['Theme and chosen server address', 'This browser', 'Until you change them'],
+    ['Username and password, only if "Remember" is ticked at sign-in', 'This browser (this Windows user\'s Chrome)', 'Until "Remember" is unticked'],
   ],
   reader: [
     ['The bill PDFs', 'Memory on this PC, only while reading', 'Never saved'],
@@ -57,6 +58,7 @@ const STORAGE: Record<'server' | 'reader', [string, string, string][]> = {
     ['Sign-in (password stored scrambled)', 'This browser', 'Until you change it'],
     ['Activity record: which steps ran and how — no patient names', 'This browser', 'The latest 30 runs; "Export activity log" saves them for support'],
     ['Theme', 'This browser', 'Until you change it'],
+    ['Username and password for the sign-in screen, only if "Remember" is ticked', 'This browser (this Windows user\'s Chrome)', 'Until "Remember" is unticked'],
   ],
 };
 

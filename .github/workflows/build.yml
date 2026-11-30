@@ -3,7 +3,7 @@
 # the run's page under "Artifacts":
 #   fillpilot-dashboard   unzip into web\dist on the server PC (→ web\dist\dashboard\browser),
 #                         restart the server, open http://<server PC>:4100/
-#   fillpilot-extension   the team's extension (server http://192.152.23.37:4100): unzip into a
+#   fillpilot-extension   the team's extension (server https://192.152.21.8:4100): unzip into a
 #                         folder and load it in chrome://extensions → Load unpacked
 #   fillpilot-server-linux   (pushes to main, and "Run workflow") the Linux server package: backend,
 #                         dashboard and Node.js in fillpilot-server-linux.tar.gz — IT installs it with
@@ -51,8 +51,8 @@ jobs:
       - name: Build the team's extension
         working-directory: extension
         env:
-          # The FillPilot server the team's PCs talk to (the dev PC, fixed address).
-          API_BASE: http://192.152.23.37:4100
+          # The FillPilot server the team's PCs talk to (the Linux server, HTTPS — deploy/linux/SERVER-SETUP.md).
+          API_BASE: https://192.152.21.8:4100
         run: |
           npm ci
           npm run build
@@ -172,3 +172,4 @@ jobs:
           node scripts/test-spdcl.js
           node scripts/test-tgtransco.js
           node scripts/test-excel-count.js
+          node scripts/test-tesseract-merge.js

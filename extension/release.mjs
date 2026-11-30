@@ -34,7 +34,7 @@ const given = (process.argv[2] || process.env.API_BASE || '').trim().replace(/\/
 let server = /^https?:\/\//i.test(given) ? given : given && `http://${given}`;
 if (server && !/:\d+$/.test(server) && /^http:/i.test(server)) server += ':4100';
 if (!/^https?:\/\/[^/\s]+$/i.test(server)) {
-  fail(`give the server address after "--", e.g.  npm.cmd run release -- http://192.152.23.37:4100${given ? `  (got "${given}")` : ''}`);
+  fail(`give the server address after "--", e.g.  npm.cmd run release -- https://192.152.21.8:4100${given ? `  (got "${given}")` : ''}`);
 }
 
 const pem = path.join(root, 'key.pem');

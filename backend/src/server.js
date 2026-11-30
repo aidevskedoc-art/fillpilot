@@ -2,6 +2,7 @@ require('dotenv').config();
 
 const fs = require('fs');
 const http = require('http');
+const https = require('https');
 const os = require('os');
 const path = require('path');
 const express = require('express');
@@ -26,9 +27,10 @@ if (AI_PROVIDER !== 'off') {
 
 const app = express();
 app.set('trust proxy', 'loopback');
-// The server is reached over plain http on the hospital network (http://<PC>:4100):
+// The server may be reached over plain http on the hospital network (http://<PC>:4100):
 // "upgrade-insecure-requests" would send the dashboard's own scripts to https and break it.
-app.use(helmet({ contentSecurityPolicy: { directives: { upgradeInsecureRequests: null } } }));
+// No HSTS either: it would lock browsers onto https for this address if the server ever goes back to http.
+app.use(helmet({ contentSecurityPolicy: { directives: { upgradeInsecureRequests: null } }, strictTransportSecurity: false }));
 
 // Browser origins allowed to call the API: the dashboard and the extension
 // (chrome-extension://<id>). Requests with no Origin (curl, server-to-server)
@@ -126,6 +128,32 @@ app.use((err, req, res, next) => {
 const PORT = Number(process.env.PORT) || 4100;
 const HOST = process.env.HOST || '0.0.0.0';
 
+// HTTPS on PORT when the server's certificate is given (TLS_CERT_FILE + TLS_KEY_FILE, PEM files);
+// plain http otherwise. A certificate signed by the hospital's own authority must be trusted on the
+// team's PCs (Windows certificate store), or Chrome refuses the extension's calls.
+const TLS_CERT_FILE = process.env.TLS_CERT_FILE || '';
+const TLS_KEY_FILE = process.env.TLS_KEY_FILE || '';
+const SCHEME = TLS_CERT_FILE && TLS_KEY_FILE ? 'https' : 'http';
+
+function createServer() {
+  if (SCHEME === 'http') {
+    if (TLS_CERT_FILE || TLS_KEY_FILE) throw new Error('Set both TLS_CERT_FILE and TLS_KEY_FILE for HTTPS, or neither for http.');
+    return http.createServer(app);
+  }
+  const read = (name, file) => {
+    try {
+      return fs.readFileSync(file);
+    } catch (err) {
+      throw new Error(`${name} cannot be read (${file}): ${err.code || err.message}`);
+    }
+  };
+  return https.createServer({
+    cert: read('TLS_CERT_FILE', TLS_CERT_FILE),
+    key: read('TLS_KEY_FILE', TLS_KEY_FILE),
+    ...(process.env.TLS_KEY_PASSPHRASE ? { passphrase: process.env.TLS_KEY_PASSPHRASE } : {}),
+  }, app);
+}
+
 async function start() {
   await db.ensureDatabase();
   await db.ensureSchema();
@@ -137,12 +165,13 @@ async function start() {
   if (requeued) console.log(`Re-queued ${requeued} unfinished document(s).`);
   armRetention();
 
-  const server = app.listen(PORT, HOST, () => {
-    console.log(`FillPilot backend listening on http://${HOST === '0.0.0.0' ? 'localhost' : HOST}:${PORT}`);
+  const server = createServer();
+  server.listen(PORT, HOST, () => {
+    console.log(`FillPilot backend listening on ${SCHEME}://${HOST === '0.0.0.0' ? 'localhost' : HOST}:${PORT}`);
     // The address the other PCs' extension is built with (API_BASE, see extension/build.mjs).
-    if (HOST === '0.0.0.0') for (const address of networkAddresses()) console.log(`  from other PCs: http://${address}:${PORT}`);
+    if (HOST === '0.0.0.0') for (const address of networkAddresses()) console.log(`  from other PCs: ${SCHEME}://${address}:${PORT}`);
     console.log(dashboardBuilt()
-      ? `Dashboard (users, units, team report): open the address above in Chrome, e.g. http://localhost:${PORT}/`
+      ? `Dashboard (users, units, team report): open the address above in Chrome, e.g. ${SCHEME}://localhost:${PORT}/`
       : 'Dashboard not built yet — run "npm.cmd run build" in the web folder to serve it from this address.');
   });
   server.on('error', async (err) => {
@@ -163,7 +192,11 @@ async function start() {
  */
 function alreadyRunning() {
   return new Promise((resolve) => {
-    const req = http.get({ host: HOST === '0.0.0.0' ? '127.0.0.1' : HOST, port: PORT, path: '/api/health', timeout: 3000 }, (res) => {
+    // Our own port, maybe with a certificate made for the server's address, not 127.0.0.1: not checked here.
+    const get = SCHEME === 'https' ? https.get : http.get;
+    const req = get({
+      host: HOST === '0.0.0.0' ? '127.0.0.1' : HOST, port: PORT, path: '/api/health', timeout: 3000, rejectUnauthorized: false,
+    }, (res) => {
       let body = '';
       res.on('data', (chunk) => { body += chunk; });
       res.on('end', () => resolve(res.statusCode === 200 && /"status"\s*:\s*"ok"/.test(body)));

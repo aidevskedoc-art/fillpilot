@@ -2,9 +2,9 @@
 //
 // For tuning the bill reading on a Linux server (Tesseract). Reads each PDF
 // exactly as the server does and writes <bill.pdf>.ocr.json next to it:
-//   - every OCR'd page's words as Tesseract gave them (the server's own
-//     settings, PSM 6), and the same page read with PSM 4 and PSM 11 to compare
-//     (and with the "best" English model, when engbest.traineddata is there);
+//   - every OCR'd page's words as the server uses them (PSM 11 and PSM 4 put
+//     together), and each of those readings alone to compare (and with the
+//     "best" English model, when engbest.traineddata is there);
 //   - how long each page took, any OCR error;
 //   - what FillPilot made of it: document type, warnings, and the bill's
 //     items / sections in short.
@@ -12,7 +12,7 @@
 // developer's PC inside the hospital, and delete it after.
 //
 // Run on the server:
-//   cd /var/www/fillpilot/backend && ../node/bin/node scripts/ocr-dump.js /root/bills/*.pdf
+//   cd /opt/fillpilot/backend && ../node/bin/node scripts/ocr-dump.js /var/www/bills/*.pdf
 const fs = require('fs');
 const path = require('path');
 const { execFile } = require('child_process');
@@ -109,7 +109,7 @@ function shortStructured(s) {
     }
     out.pages = [];
     for (const [i, c] of captured.entries()) {
-      const page = { n: i + 1, ms: c.ms, error: c.error ?? null, width: c.result?.width, height: c.result?.height, psm6: c.result?.words ?? null };
+      const page = { n: i + 1, ms: c.ms, error: c.error ?? null, width: c.result?.width, height: c.result?.height, words: c.result?.words ?? null };
       for (const psm of [4, 11]) page[`psm${psm}`] = await tesseractWords(c.png, psm);
       if (best) page.best6 = await tesseractWords(c.png, 6, 'engbest');
       out.pages.push(page);
@@ -119,7 +119,7 @@ function shortStructured(s) {
     const items = (out.structured?.sections || []).flatMap((s) => s.groups.flatMap((g) => g.items)).length;
     console.log(`\n${path.basename(file)}`);
     console.log(`  type: ${out.docType || 'NOT RECOGNISED'}   ${out.error ? `ERROR: ${out.error}` : `read in ${(out.readMs / 1000).toFixed(1)} s, ${items} bill items`}`);
-    for (const p of out.pages) console.log(`  OCR page ${p.n}: ${p.error ? `ERROR ${p.error}` : `${p.psm6.length} words`} (${(p.ms / 1000).toFixed(1)} s)`);
+    for (const p of out.pages) console.log(`  OCR page ${p.n}: ${p.error ? `ERROR ${p.error}` : `${p.words.length} words`} (${(p.ms / 1000).toFixed(1)} s)`);
     for (const w of out.warnings || []) console.log(`  warning: ${w}`);
     console.log(`  → ${target}`);
   }

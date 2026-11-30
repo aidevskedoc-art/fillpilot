@@ -3,17 +3,21 @@
 // image is written to a temp file for the program and deleted straight
 // after — it contains patient data.
 //
-// Not measured against real bills yet: the bill readers (formats/yashoda.js)
-// were tuned on the Windows engine's reading mistakes, and Tesseract makes
-// different ones. Check a server with `node scripts/read-bills.js` before
-// relying on it.
+// Each page is read twice, because Tesseract's page modes fail in opposite ways on Yashoda's
+// bills (measured on real bills against the Windows engine, 2026-11-23):
+//   PSM 11 (sparse text)  the main reading: codes, wrapped rows and sub totals come out right,
+//                         but it loses tiny marks — the count "1", the "X", a decimal point.
+//   PSM 4 (one column)    keeps those marks but garbles rows whose name wraps onto two lines
+//                         and misreads letters in codes (415A as 4153).
+// mergeReads() keeps the PSM 11 words and takes only those marks from PSM 4.
+// Tesseract's confidence is not used to drop words: it scores correct codes in this font
+// ("423A", "/NIMS") at 0, so a threshold deleted them from the bill.
 //
 //   TESSERACT_CMD   the program (default: <program>/tesseract/tesseract — the Tesseract the
 //                   Linux package brings, which install.sh sets up when the server has none —
 //                   else "tesseract" from the PATH)
 //   TESSERACT_LANG  language data to use (default "eng")
-//   TESSERACT_PSM   page segmentation mode (default 6: one block of text —
-//                   keeps the columns of a bill on their lines)
+//   TESSERACT_PSM   one page mode only, instead of the two readings above (for testing)
 
 const { execFile } = require('child_process');
 const crypto = require('crypto');
@@ -25,10 +29,8 @@ const BUNDLED = path.resolve(__dirname, '..', '..', '..', 'tesseract', 'tesserac
 const CMD = process.env.TESSERACT_CMD || (fs.existsSync(BUNDLED) ? BUNDLED : 'tesseract');
 const NOT_INSTALLED = 'Tesseract is not installed on this server — run the FillPilot package\'s install.sh again (it sets up the Tesseract inside it), or: sudo apt install tesseract-ocr tesseract-ocr-eng';
 const LANG = process.env.TESSERACT_LANG || 'eng';
-const PSM = process.env.TESSERACT_PSM || '6';
+const PSM = process.env.TESSERACT_PSM || null;
 const TIMEOUT_MS = 120000;
-/** Words Tesseract itself is this unsure of are noise more often than text. */
-const MIN_CONFIDENCE = 20;
 
 /**
  * Tesseract's TSV → words. One row per element; level 5 is a word:
@@ -41,7 +43,7 @@ function parseTsv(tsv) {
     const c = row.split('\t');
     if (c.length < 12 || c[0] !== '5') continue;
     const text = c.slice(11).join('\t').trim();
-    if (!text || Number(c[10]) < MIN_CONFIDENCE) continue;
+    if (!text) continue;
     const lineKey = `${c[1]}.${c[2]}.${c[3]}.${c[4]}`;
     if (!lines.has(lineKey)) lines.set(lineKey, lines.size + 1);
     words.push({ t: text, x: Number(c[6]), y: Number(c[7]), w: Number(c[8]), h: Number(c[9]), line: lines.get(lineKey) });
@@ -54,27 +56,87 @@ function pngSize(png) {
   return { width: png.readUInt32BE(16), height: png.readUInt32BE(20) };
 }
 
-/** png: Buffer → { width, height, words: [{ t, x, y, w, h, line }] } in image pixels. */
-function recognizePng(png) {
-  const imagePath = path.join(os.tmpdir(), `pfa-ocr-${crypto.randomUUID()}.png`);
-  fs.writeFileSync(imagePath, png);
+const sameRow = (a, b) => Math.abs((a.y + a.h / 2) - (b.y + b.h / 2)) <= 0.6 * Math.min(a.h, b.h);
+const pitch = (w) => w.w / Math.max(w.t.length, 1);
+const digitsOf = (text) => text.replace(/\D/g, '');
+function overlaps(a, b) {
+  const across = Math.min(a.x + a.w, b.x + b.w) - Math.max(a.x, b.x);
+  const down = Math.min(a.y + a.h, b.y + b.h) - Math.max(a.y, b.y);
+  return across > 0 && down > 0 && across * down >= 0.3 * Math.min(a.w * a.h, b.w * b.h);
+}
+
+/**
+ * sparse (PSM 11) + block (PSM 4) → the sparse words, with what only the block reading kept:
+ *   - a number PSM 11 split at its lost point ("13,500" "00"), when PSM 4 read those same digits
+ *     as one amount ("13,500.00");
+ *   - the count before a unit and the X after it ("1 Time(s) X 75.00").
+ * Nothing else comes from PSM 4, so its garbled rows and misread codes stay out.
+ */
+function mergeReads(sparse, block) {
+  let words = sparse.map((w) => ({ ...w }));
+  for (const b of block) {
+    if (!/^\d[\d,]*\.\d{2}$/.test(b.t)) continue;
+    // PSM 4's box can be far too big (a ruled line above the first row stretches it), so the box
+    // only has to hold the pieces, and the joined word keeps the pieces' own position.
+    const parts = words
+      .filter((w) => /^[\d,.]+$/.test(w.t) && w.x >= b.x - 4 && w.x + w.w <= b.x + b.w + 4
+        && w.y + w.h / 2 >= b.y && w.y + w.h / 2 <= b.y + b.h)
+      .sort((p, q) => p.x - q.x);
+    if (parts.length < 2 || digitsOf(parts.map((p) => p.t).join('')) !== digitsOf(b.t)) continue;
+    const end = parts[parts.length - 1];
+    const whole = { ...parts[0], t: b.t, w: end.x + end.w - parts[0].x, h: Math.max(...parts.map((p) => p.h)) };
+    words = words.filter((w) => !parts.includes(w)).concat(whole);
+  }
+  const added = [];
+  for (const b of block) {
+    if (words.some((w) => overlaps(w, b))) continue;
+    const near = 2 * Math.max(pitch(b), 1);
+    let unit = null;
+    if (/^\d{1,4}$/.test(b.t)) {
+      unit = words.find((w) => /^[A-Za-z]+\(s\)/.test(w.t) && sameRow(w, b) && w.x > b.x
+        && w.x - (b.x + b.w) <= Math.max(near, 2 * pitch(w)));
+    } else if (/^[xX×]$/.test(b.t)) {
+      unit = words.find((w) => /\(s\)$/.test(w.t) && sameRow(w, b) && b.x > w.x
+        && b.x - (w.x + w.w) <= 2 * pitch(w));
+    }
+    if (unit) added.push({ ...b, line: unit.line });
+  }
+  return words.concat(added);
+}
+
+/** One reading of the image in the given page mode → words. */
+function readPage(imagePath, psm) {
   return new Promise((resolve, reject) => {
     execFile(
       CMD,
-      [imagePath, 'stdout', '-l', LANG, '--psm', PSM, '--dpi', '300', '-c', 'preserve_interword_spaces=1', 'tsv'],
-      { timeout: TIMEOUT_MS, maxBuffer: 64 * 1024 * 1024 },
+      [imagePath, 'stdout', '-l', LANG, '--psm', String(psm), '--dpi', '300', '-c', 'preserve_interword_spaces=1', 'tsv'],
+      // Two readings run side by side: one thread each, so they do not fight over the CPU.
+      { timeout: TIMEOUT_MS, maxBuffer: 64 * 1024 * 1024, env: { ...process.env, OMP_THREAD_LIMIT: process.env.OMP_THREAD_LIMIT || '1' } },
       (err, stdout) => {
-        fs.promises.unlink(imagePath).catch(() => {});
         if (err) {
           reject(new Error(err.code === 'ENOENT'
             ? NOT_INSTALLED
             : `Tesseract failed: ${err.message.split('\n')[0]}`));
           return;
         }
-        resolve({ ...pngSize(png), words: parseTsv(stdout) });
+        resolve(parseTsv(stdout));
       },
     );
   });
+}
+
+/** png: Buffer → { width, height, words: [{ t, x, y, w, h, line }] } in image pixels. */
+async function recognizePng(png) {
+  const imagePath = path.join(os.tmpdir(), `pfa-ocr-${crypto.randomUUID()}.png`);
+  fs.writeFileSync(imagePath, png);
+  try {
+    if (PSM) return { ...pngSize(png), words: await readPage(imagePath, PSM) };
+    // The second reading only adds marks: if it fails, the main one still stands.
+    const [sparse, block] = await Promise.all([readPage(imagePath, 11), readPage(imagePath, 4).catch(() => [])]);
+    return { ...pngSize(png), words: mergeReads(sparse, block) };
+  } finally {
+    fs.promises.unlink(imagePath).catch(() => {});
+  }
 }
 
 /** → the version line, or throws the same "not installed" message recognizePng gives. */
@@ -87,4 +149,4 @@ function version() {
   });
 }
 
-module.exports = { recognizePng, parseTsv, version };
+module.exports = { recognizePng, parseTsv, mergeReads, version };

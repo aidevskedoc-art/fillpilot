@@ -5,6 +5,8 @@ rem
 rem    deploy\build-linux-package.cmd          (from any folder; double-click works too)
 rem    deploy\build-linux-package.cmd --no-web uses the dashboard already built in web\dist
 rem                                            (when "ng build" is stopped on this PC: "The service was stopped")
+rem    deploy\build-linux-package.cmd --no-tesseract   leaves Tesseract out: for a server that has its own
+rem                                            (apt install tesseract-ocr tesseract-ocr-eng). Both options can be given.
 rem
 rem  Result, in release\ :
 rem    fillpilot-server-linux.tar.gz           the package: copy it to the server
@@ -23,8 +25,24 @@ rem Which Ubuntu releases the bundled Tesseract is for (codenames): jammy = 22.0
 rem Only the server's own:  set TESSERACT_UBUNTU=noble  before running this.
 if not defined TESSERACT_UBUNTU set "TESSERACT_UBUNTU=jammy noble"
 
-echo.
+set "NO_WEB="
+set "NO_TESSERACT="
+:args
+if "%~1"=="" goto :argsdone
 if /i "%~1"=="--no-web" (
+  set "NO_WEB=1"
+) else if /i "%~1"=="--no-tesseract" (
+  set "NO_TESSERACT=1"
+) else (
+  echo Unknown option: %~1
+  goto :fail
+)
+shift
+goto :args
+:argsdone
+
+echo.
+if defined NO_WEB (
   echo [1/7] Using the dashboard already built in web\dist ...
   goto :webdone
 )
@@ -53,7 +71,7 @@ xcopy "%ROOT%\backend\src" "%OUT%\backend\src\" /e /i /q /y >nul || goto :fail
 xcopy "%ROOT%\backend\sql" "%OUT%\backend\sql\" /e /i /q /y >nul || goto :fail
 copy /y "%ROOT%\backend\package.json" "%OUT%\backend\" >nul || goto :fail
 copy /y "%ROOT%\backend\package-lock.json" "%OUT%\backend\" >nul || goto :fail
-for %%s in (reset-admin.js team-report.js allow-site.js diagnose-login.js) do (
+for %%s in (reset-admin.js team-report.js allow-site.js diagnose-login.js ocr-dump.js) do (
   copy /y "%ROOT%\backend\scripts\%%s" "%OUT%\backend\scripts\" >nul || goto :fail
 )
 xcopy "%ROOT%\web\dist\dashboard\browser" "%OUT%\web\dist\dashboard\browser\" /e /i /q /y >nul || goto :fail
@@ -71,9 +89,14 @@ if not exist node_modules\@napi-rs\canvas-linux-x64-gnu (
 )
 
 echo.
-echo [4/7] Adding Tesseract OCR, so the server needs no apt or internet (Ubuntu: %TESSERACT_UBUNTU%) ...
 cd /d "%ROOT%"
+if defined NO_TESSERACT (
+  echo [4/7] Tesseract left out: the server uses its own.
+  goto :tessdone
+)
+echo [4/7] Adding Tesseract OCR, so the server needs no apt or internet (Ubuntu: %TESSERACT_UBUNTU%) ...
 node "%ROOT%\deploy\linux\fetch-tesseract.js" "%OUT%\tesseract" || goto :tessfail
+:tessdone
 
 echo.
 echo [5/7] Adding the install files ...
@@ -97,8 +120,9 @@ echo    %ROOT%\release\fillpilot-server-linux.tar.gz
 echo    %ROOT%\release\fillpilot-server-linux.tar.gz.sha256
 echo  On the server:
 echo    cd /var/www ^&^& sha256sum -c fillpilot-server-linux.tar.gz.sha256
-echo    tar -xzf fillpilot-server-linux.tar.gz ^&^& chmod +x fillpilot/install.sh
-echo    cd fillpilot ^&^& FILLPILOT_HOME=/var/www/fillpilot ./install.sh
+echo    rm -rf fillpilot-new ^&^& mkdir fillpilot-new ^&^& tar -xzf fillpilot-server-linux.tar.gz -C fillpilot-new
+echo    cd fillpilot-new/fillpilot ^&^& chmod +x install.sh ^&^& ./install.sh
+echo  It installs to /opt/fillpilot and keeps the settings; the one before stays as /opt/fillpilot.old.
 echo ===========================================================================
 endlocal
 exit /b 0

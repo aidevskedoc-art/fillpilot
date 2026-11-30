@@ -38,17 +38,20 @@ export class ApiError extends Error {
   }
 }
 
-/** "192.168.1.20:4100" or a full URL → "http://192.168.1.20:4100". Throws when it is not a web address. */
-export function serverOrigin(input: string): string {
+/**
+ * "192.152.21.8:4100" or a full URL → "https://192.152.21.8:4100". Without http:// or https://,
+ * `scheme` is used (the built-in address's). Throws when it is not a web address.
+ */
+export function serverOrigin(input: string, scheme: 'http' | 'https' = 'http'): string {
   const text = input.trim();
   let url: URL | null = null;
   try {
-    url = new URL(/^[a-z][a-z0-9+.-]*:\/\//i.test(text) ? text : `http://${text}`);
+    url = new URL(/^[a-z][a-z0-9+.-]*:\/\//i.test(text) ? text : `${scheme}://${text}`);
   } catch {
     /* reported below */
   }
   if (!text || !url || !/^https?:$/.test(url.protocol) || !url.hostname) {
-    throw new ApiError('That is not a server address. Write it like http://192.168.1.20:4100', 0);
+    throw new ApiError('That is not a server address. Write it like https://192.152.21.8:4100', 0);
   }
   return url.origin;
 }
@@ -110,7 +113,7 @@ class PanelApi {
    */
   async useServer(address: string | null): Promise<void> {
     if (this.mode === 'reader') throw new ApiError('This installation runs on this PC — its address cannot be changed.', 0);
-    const next = address === null ? this.builtBase : serverOrigin(address);
+    const next = address === null ? this.builtBase : serverOrigin(address, this.builtBase.startsWith('https:') ? 'https' : 'http');
     if (next === this.base) return;
     if (next === this.builtBase) await chrome.storage.local.remove(SERVER_KEY);
     else await chrome.storage.local.set({ [SERVER_KEY]: next });

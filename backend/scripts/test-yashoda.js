@@ -1017,7 +1017,13 @@ const summaryPdf = path.join(FIXTURES, 'bills', 'case-01', 'yashoda-summary-bill
     check('bill 2: room days exclude ICU', c2.tabs.room.roomDays, 8);
     check('bill 2: 8 doctors', c2.tabs.room.doctors.map((d) => d.name).filter((n) => /NIKHIL|NAVEEN/.test(n)), ['NIKHIL H R', 'NAVEEN POLAVARAPU (GASTROENTEROLOGY)']);
     check('bill 2: repeated tests merged', [row('423A').qty, row('423A').amountClaimed, row('245').qty, row('245').amountClaimed], [18, 4050, 20, 10060]);
-    check('bill 2: manual rows', c2.tabs.investigations.items.filter((r) => r.manual).map((r) => r.code), [null, 'N1003+14A', '73A+14A', '50PERHOUR']);
+    // N1003+14A and 73A+14A are two codes each since 2026-11-19: a row per code, marked to check, not left for staff.
+    check('bill 2: manual rows', c2.tabs.investigations.items.filter((r) => r.manual).map((r) => r.code), [null, '50PERHOUR']);
+    check('bill 2: combined codes became their own rows', ['N1003', '73A', '14A'].map((code) => [code, Boolean(row(code)), row(code)?.manual, row(code)?.review]),
+      [['N1003', true, false, true], ['73A', true, false, true], ['14A', true, false, true]]);
+    const combined2 = items2.filter((i) => i.codeParts?.length);
+    check('bill 2: each combined line is shared out in full', combined2.filter((i) => Math.abs(i.codeParts.reduce((n, p) => n + p.amount, 0) - i.amount) > 0.01).length, 0);
+    check('bill 2: combined lines found', combined2.length > 0, true);
     check('bill 2: summary tab', c2.tabs.summary, { employeePaid: 30844, concession: 0, hospitalBillNumber: 'ICO6075292' });
     check('bill 2: claim has no errors', c2.checks.filter((x) => x.level === 'error'), []);
     check('bill 2: stay = room + ICU (no warning)', c2.checks.some((x) => /stay was/.test(x.message)), false);

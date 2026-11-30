@@ -56,6 +56,34 @@ In `/etc/fillpilot/fillpilot.env`:
 
 After any change to the settings: `sudo systemctl restart fillpilot`.
 
+### HTTPS (the team's extension uses `https://192.152.21.8:4100`)
+
+FillPilot serves HTTPS itself on port 4100 when it is given a certificate — no web server in front is needed:
+
+```bash
+sudo mkdir -p /etc/fillpilot/tls
+sudo cp server.crt server.key /etc/fillpilot/tls/            # PEM files from the hospital's certificate authority
+sudo chown -R root:fillpilot /etc/fillpilot/tls && sudo chmod 640 /etc/fillpilot/tls/*
+```
+
+and in `/etc/fillpilot/fillpilot.env`:
+
+```
+TLS_CERT_FILE=/etc/fillpilot/tls/server.crt
+TLS_KEY_FILE=/etc/fillpilot/tls/server.key
+```
+
+- The certificate must name the address the PCs use: **IP address 192.152.21.8** in its Subject Alternative Names.
+  A certificate made for a name only (no IP) is refused by Chrome at an IP address.
+- The certificate must be **trusted on every team PC**: signed by a certificate authority already in the PCs'
+  Windows certificate store (the hospital's own, pushed by Group Policy), or that authority added to it. Otherwise
+  Chrome shows "Not secure" for the dashboard and the extension cannot reach the server at all — it says
+  "Cannot reach the server".
+- If the certificate has a chain (intermediate certificates), put the server certificate first, then the intermediates, in `server.crt`.
+
+If IT already puts a web server (nginx, Apache) with the certificate in front on port 4100, leave the two settings
+empty and run FillPilot on another port behind it (`PORT=4101`, `HOST=127.0.0.1`).
+
 ## 3. Open port 4100
 
 Allow the team's PCs, for example:
@@ -71,11 +99,12 @@ Use the hospital's own address ranges. A network firewall between the PCs and th
 
 ```bash
 systemctl status fillpilot --no-pager
-curl http://localhost:4100/api/health                 # {"status":"ok"}
-sudo journalctl -u fillpilot -n 30 --no-pager         # "FillPilot backend listening on …", no errors
+curl http://localhost:4100/api/health                 # {"status":"ok"}   (with HTTPS: curl -k https://localhost:4100/api/health)
+sudo journalctl -u fillpilot -n 30 --no-pager         # "FillPilot backend listening on https://…", no errors
 ```
 
-From a team PC, open `http://<server>:4100/` in Chrome: the dashboard's sign-in page. Sign in with an
+From a team PC, open `https://192.152.21.8:4100/` in Chrome: the dashboard's sign-in page, with **no** certificate
+warning (a warning means the PC does not trust the certificate — the extension will not connect). Sign in with an
 existing FillPilot account.
 
 ## 5. Test bill reading before the team moves
@@ -97,10 +126,9 @@ FillPilot developer screenshots of the checks with the patient's IP number. The 
 
 ## 6. Move the team
 
-- **Extension:** on each PC, the FillPilot panel's gear icon → **Change** → `http://<server>:4100` → Save.
-  (If IT installs FillPilot through Chrome's Group Policy, the extension is rebuilt with the new
-  address instead — ask the FillPilot developer.)
-- **Dashboard:** admins use `http://<server>:4100/` from now on.
+- **Extension:** the new build already uses `https://192.152.21.8:4100`. A PC with an older build: the FillPilot
+  panel's gear icon → **Change** → `https://192.152.21.8:4100` → Save.
+- **Dashboard:** admins use `https://192.152.21.8:4100/` from now on.
 - Keep the current server running for a few days, so anyone not yet moved can still work.
 
 ## 7. Day to day
