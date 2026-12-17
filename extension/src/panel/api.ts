@@ -8,12 +8,12 @@
 //           (local-account.ts), the approved sites (config.json) and the
 //           activity log (activity-log.ts) live in the extension itself.
 import type {
-  AllowedSite, BhelClaim, CilClaim, DocumentDto, FormatResponse, LoginResponse, MatchResponse, NtpcClaim, PmjayClaim, SpdclSheet, SpdclTariff, TgnpdclClaim, TgnpdclPharmacySheet,
-  TgTranscoSheet, TgTranscoTariff, UploadResponse, User,
+  AllowedSite, BhelClaim, CilClaim, DocumentDto, FormatResponse, LoginResponse, MatchResponse, NtpcClaim, PmjayClaim, PowergridClaim, SpdclSheet, SpdclTariff, TgnpdclClaim, TgnpdclPharmacySheet,
+  TgTranscoSheet, TgTranscoTariff, TggencoClaim, UploadResponse, User,
 } from '../../../web/projects/shared/src/api-types';
 import type { FieldDescriptor, PageInfo } from '../../../web/projects/shared/src/page-contract';
 import { activityLog } from './activity-log';
-import { bhelSession, billSession, cilSession, ntpcSession, pmjayAdded, pmjaySession } from './bill-session';
+import { bhelSession, billSession, cilSession, ntpcSession, pmjayAdded, pmjaySession, powergridSession, tggencoChecked, tggencoSession } from './bill-session';
 import { FirstLogin, localAccount } from './local-account';
 
 const SESSION_KEY = 'pfa.session';
@@ -200,6 +200,9 @@ class PanelApi {
     await cilSession.clear();
     await bhelSession.clear();
     await ntpcSession.clear();
+    await powergridSession.clear();
+    await tggencoSession.clear();
+    await tggencoChecked.clear();
   }
 
   completedDocuments = async () =>
@@ -272,6 +275,20 @@ class PanelApi {
     const form = new FormData();
     files.forEach((f) => form.append('files', f, f.name));
     return this.call<NtpcClaim>('POST', '/api/claims/ntpc', form);
+  }
+
+  /** The summary bill, read for POWERGRID PRANIT's Bill details: one line per Document type. Nothing is kept on the server. */
+  readPowergridBills(files: File[]): Promise<PowergridClaim> {
+    const form = new FormData();
+    files.forEach((f) => form.append('files', f, f.name));
+    return this.call<PowergridClaim>('POST', '/api/claims/powergrid', form);
+  }
+
+  /** The final and summary bills, read for TG GENCO's Hospital CC Billing App: Investigation, Room Rent, Pharmacy, dates. Nothing is kept on the server. */
+  readTggencoBills(files: File[]): Promise<TggencoClaim> {
+    const form = new FormData();
+    files.forEach((f) => form.append('files', f, f.name));
+    return this.call<TggencoClaim>('POST', '/api/claims/tggenco', form);
   }
 
   /**

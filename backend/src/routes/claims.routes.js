@@ -15,6 +15,8 @@ const { buildPmjayClaim } = require('../claims/pmjay');
 const { buildCilClaim } = require('../claims/cil');
 const { buildBhelClaim } = require('../claims/bhel');
 const { buildNtpcClaim } = require('../claims/ntpc');
+const { buildPowergridClaim } = require('../claims/powergrid');
+const { buildTggencoClaim } = require('../claims/tggenco');
 const { readFirstSheet, XlsxError } = require('../claims/xlsx');
 const spdcl = require('../claims/spdcl');
 const { writeSpdclWorkbook } = require('../claims/spdcl-workbook');
@@ -268,6 +270,26 @@ router.post('/ntpc', upload.array('files', MAX_FILES), route(async (req, res) =>
   if (!bills) return;
   const claim = buildNtpcClaim({ summary: bills.summary, final: bills.final });
   await logRead(req, bills.read, 'ntpc');
+  res.json({ documents: bills.documents, ...claim });
+}));
+
+// POST /api/claims/powergrid — the summary bill (a final bill with it is only checked to be the same
+// patient's) → POWERGRID PRANIT's Bill details: dates, invoice number, one line per Document type.
+router.post('/powergrid', upload.array('files', MAX_FILES), route(async (req, res) => {
+  const bills = await readBills(req, res, 'the POWERGRID Bill details are', undefined, 'summary');
+  if (!bills) return;
+  const claim = buildPowergridClaim({ summary: bills.summary, final: bills.final });
+  await logRead(req, bills.read, 'powergrid');
+  res.json({ documents: bills.documents, ...claim });
+}));
+
+// POST /api/claims/tggenco — the final bill and the summary bill → TG GENCO's Hospital CC Billing App:
+// Investigation rows (CGHS code + Qty), Room Rent rows, the Pharmacy amount, and Discharge and Bill Date.
+router.post('/tggenco', upload.array('files', MAX_FILES), route(async (req, res) => {
+  const bills = await readBills(req, res, 'the Investigation rows are');
+  if (!bills) return;
+  const claim = buildTggencoClaim({ final: bills.final, summary: bills.summary });
+  await logRead(req, bills.read, 'tggenco');
   res.json({ documents: bills.documents, ...claim });
 }));
 

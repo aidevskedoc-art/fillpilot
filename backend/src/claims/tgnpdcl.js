@@ -585,4 +585,8 @@ function daysBetween(fromIso, toIso) {
   return Number.isFinite(ms) ? Math.round(ms / 86400000) : null;
 }
 
-module.exports = { buildTgnpdclClaim, buildTgnpdclPharmacy, pharmacyFromExcel, POUCH_RATE };
+module.exports = {
+  buildTgnpdclClaim, buildTgnpdclPharmacy, pharmacyFromExcel, POUCH_RATE,
+  // TG GENCO (claims/tggenco.js) enters the same CGHS codes, one site row per code.
+  joinRepeatedLines, mergeByCode, daysBetween, CGHS_CODE, ROOM, ICU, DOCTOR, PHARMACY, IMPLANT,
+};

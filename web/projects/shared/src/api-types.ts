@@ -269,6 +269,94 @@ export interface NtpcClaim {
   checks: ClaimCheck[];
 }
 
+/** One bill line of POWERGRID's Bill details (backend/src/claims/powergrid.js): a Document type and the summary's lines in it. */
+export interface PowergridRow {
+  /** As the site's Document type list writes it ("Total Room Charges"). */
+  documentType: string;
+  /** Total Amount (Incl. Tax): the summary's lines added up, in rupees and paise. */
+  amount: number;
+  /** The summary bill's lines in this row ("ROOM RENT", "POST OPERATIVE WARD"). */
+  lines: string[];
+  /** False when a line in it was put under this type before the client confirmed it. */
+  confirmed: boolean;
+}
+
+/**
+ * POST /api/claims/powergrid (the summary bill PDF, multipart) — the Bill details of POWERGRID's PRANIT
+ * portal (Vendor Bill Tracking): the dates, the invoice and one line per Document type. The site shows no
+ * IP number, so the panel checks the patient's name. Kept by neither the server nor the panel beyond the
+ * browser session.
+ */
+export interface PowergridClaim {
+  documents: { fileName: string; docType: string | null; pageCount: number | null; error?: string }[];
+  patient: { name?: string; ipNo?: string; company?: string; consultant?: string; age?: number };
+  ipNo: string | null;
+  /** The summary bill's invoice number (ICO…). */
+  invoiceNo: string | null;
+  /** dd.mm.yyyy, as the site's date boxes show it: D.O.A, D.O.D, and D.O.D again for the invoice. */
+  admissionDate: string | null;
+  dischargeDate: string | null;
+  invoiceDate: string | null;
+  rows: PowergridRow[];
+  /** billTotal: the summary's TOTAL AMOUNT; gst and withGst when the bill has GST; rows: the rows added up. */
+  totals: { billTotal: number | null; gst: number | null; withGst: number | null; rows: number };
+  checks: ClaimCheck[];
+}
+
+/** One row of TG GENCO's Investigation screen (backend/src/claims/tggenco.js): a CGHS code and its quantity. */
+export interface TggencoInvestigation {
+  /** The CGHS code for OCode (CN002 for doctor visits); null when the bill has none. */
+  code: string | null;
+  qty: number;
+  description: string;
+  /** What the bill charges for it — the site works out its own Hosp Bill Amount from the code. */
+  billAmount: number | null;
+  /** How many lines of the bill went into this row. */
+  lines: number;
+  review: boolean;
+  /** No CGHS code to enter: left for the person. */
+  manual: boolean;
+  notes: string[];
+}
+
+/** One row of TG GENCO's Room Rent dialog: the room type (by the bill's rate a day), the days and the rate. */
+export interface TggencoRoom {
+  /** As the site's list spells it; null when the rate fits none of its types. */
+  roomType: string | null;
+  ratePerDay: number;
+  days: number;
+  /** The bill's amount for these days. */
+  amount: number | null;
+  review: boolean;
+  notes: string[];
+}
+
+/**
+ * POST /api/claims/tggenco (the final and summary bill PDFs, multipart) — TG GENCO's Hospital CC Billing
+ * App (SAP Fiori, erp.tggenco.com): Investigation rows, Room Rent rows, the Pharmacy amount, and the
+ * discharge and bill date. The site shows the IP number ("Inpatient No."), which the panel checks.
+ * Kept by neither the server nor the panel beyond the browser session.
+ */
+export interface TggencoClaim {
+  documents: { fileName: string; docType: string | null; pageCount: number | null; error?: string }[];
+  patient: { name?: string; ipNo?: string; company?: string; consultant?: string };
+  ipNo: string | null;
+  /** The summary bill's invoice number (ICO…): Bill No. on every screen. */
+  invoiceNo: string | null;
+  /** dd/mm/yyyy, as the site's date boxes show it: D.O.D for both. */
+  dischargeDate: string | null;
+  billDate: string | null;
+  investigations: TggencoInvestigation[];
+  rooms: TggencoRoom[];
+  /** Hospital Amount for the Pharmacy dialog: the summary's PHARMACY total (else the final bill's). */
+  pharmacy: { amount: number; from: 'summary' | 'final' } | null;
+  /** Bill lines the site has no place for yet (ICU, implants). */
+  leftOut: { name: string; amount: number | null; why: string }[];
+  /** left: the bill's total less what FillPilot enters (at the bill's amounts). */
+  totals: { billTotal: number | null; netAmount: number | null; investigations: number; rooms: number; roomDays: number; pharmacy: number | null; left: number };
+  checks: ClaimCheck[];
+}
+
 /**
  * POST /api/claims/tgnpdcl-pharmacy (the pharmacy bill alone: its PDF or the HIS Excel) — TGNPDCL's own
  * pharmacy upload Excel and what is in it, for the site's "Upload Excel" on "3. Pharmacy". The same rows
@@ -408,7 +496,7 @@ export interface ExtractedTable {
 }
 
 /** The sites whose bills FillPilot reads (BILLS_READ in the activity log). */
-export type BillSite = 'tgnpdcl' | 'pmjay' | 'cil' | 'bhel' | 'ntpc' | 'spdcl' | 'tgnpdcl-pharmacy' | 'tgtransco';
+export type BillSite = 'tgnpdcl' | 'pmjay' | 'cil' | 'bhel' | 'ntpc' | 'powergrid' | 'tggenco' | 'spdcl' | 'tgnpdcl-pharmacy' | 'tgtransco';
 
 /**
  * Excel files FillPilot made, per kind — once per set of files: the same files sent again

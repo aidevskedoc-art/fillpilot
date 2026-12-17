@@ -5,7 +5,7 @@
 // emptied when the browser closes or the extension reloads. Keeping it there
 // rather than in the panel's own memory lets the panel be closed and reopened
 // in the middle of a bill.
-import type { BhelClaim, CilClaim, NtpcClaim, PmjayClaim, TgnpdclClaim } from '../../../web/projects/shared/src/api-types';
+import type { BhelClaim, CilClaim, NtpcClaim, PmjayClaim, PowergridClaim, TggencoClaim, TgnpdclClaim } from '../../../web/projects/shared/src/api-types';
 
 function session<T>(key: string) {
   return {
@@ -40,3 +40,12 @@ export const cilSession = session<CilClaim>('pfa.cil');
 export const bhelSession = session<BhelClaim>('pfa.bhel');
 /** NTPC Patient Discharge (Sanjeevani). */
 export const ntpcSession = session<NtpcClaim>('pfa.ntpc');
+/** POWERGRID PRANIT Bill details (Vendor Bill Tracking). */
+export const powergridSession = session<PowergridClaim>('pfa.powergrid');
+/** TG GENCO Hospital CC Billing App (SAP Fiori). */
+export const tggencoSession = session<TggencoClaim>('pfa.tggenco');
+/**
+ * The bill on TG GENCO's site checked to be this patient's (its credit card number, in the site's address):
+ * the Investigation page shows no patient, so it is known by that number. `bill` ties it to the loaded bill.
+ */
+export const tggencoChecked = session<{ bill: string; card: string }>('pfa.tggenco.checked');

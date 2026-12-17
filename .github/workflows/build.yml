@@ -56,6 +56,12 @@ jobs:
         run: |
           npm ci
           npm run build
+      # The development PC cannot run TypeScript's checker (it is stopped there), so it runs here.
+      # Report only: a type problem shows on the run's page but does not hold back the build.
+      - name: Type-check the extension (report only)
+        working-directory: extension
+        continue-on-error: true
+        run: npm run typecheck
       - uses: actions/upload-artifact@v4
         with:
           name: fillpilot-extension
@@ -173,3 +179,5 @@ jobs:
           node scripts/test-tgtransco.js
           node scripts/test-excel-count.js
           node scripts/test-tesseract-merge.js
+          node scripts/test-powergrid.js
+          node scripts/test-tggenco.js

@@ -1907,6 +1907,798 @@ async function checkBhelTotals(rowsTotal: number, netAmount: number | null, notF
   };
 }
 
+// ------------------------------- POWERGRID PRANIT (SAP Web Dynpro, Bill details)
+
+/**
+ * SAP Web Dynpro sends each change to its server and redraws the page: waits until the
+ * page has been still for `quiet` ms — at most `max` (POWERGRID's srm.powergrid.in, 2026-12-01).
+ */
+function settle(quiet = 500, max = 10000): Promise<void> {
+  return new Promise((resolve) => {
+    let timer = 0;
+    const finish = () => {
+      observer.disconnect();
+      window.clearTimeout(timer);
+      window.clearTimeout(cap);
+      resolve();
+    };
+    const observer = new MutationObserver(() => {
+      window.clearTimeout(timer);
+      timer = window.setTimeout(finish, quiet);
+    });
+    const cap = window.setTimeout(finish, max);
+    timer = window.setTimeout(finish, quiet);
+    observer.observe(document.body, { subtree: true, childList: true, attributes: true, characterData: true });
+  });
+}
+
+/**
+ * A box of the Bill details, typed as a person types it — after SAP's last redraw, and
+ * looked at again after the one this change sets off: SAP may rewrite or refuse a value.
+ */
+async function setSapField(field: string, value: string): Promise<{ message: string; warn: boolean }> {
+  await settle();
+  const message = await setField(field, value, undefined, false, true);
+  await settle();
+  const box = findField(field) ?? findField(field, true);
+  const shown = box && !(box instanceof HTMLSelectElement) ? norm(box.value) : null;
+  if (shown === null || shown === value) return { message, warn: false };
+  const said = problemsShown();
+  if (!shown) throw new Error(`${value} was typed, but the site emptied "${readable(field)}"${said ? ` — it says: ${said}` : ''}; enter it yourself`);
+  return { message: `${readable(field)}: ${value} was typed, the site shows "${shown}"${said ? ` — it says: ${said}` : ''}; check it`, warn: true };
+}
+
+/** The bill lines table's columns, by where their headings sit — SAP's table keeps its headings apart from its rows. */
+const SAP_COLUMN = {
+  type: '^\\s*Document\\s*type\\s*$',
+  total: '^\\s*Total\\s*Amount\\b',
+  discount: '^\\s*Discount\\s*in\\s*Amount\\s*$',
+  paid: '^\\s*Paid\\s*by\\s*Employee\\s*$',
+} as const;
+type SapColumn = keyof typeof SAP_COLUMN;
+
+/** Each column heading's place on the page now, or null when the table is not showing. */
+function sapColumns(): Record<SapColumn, DOMRect> | null {
+  const out: Partial<Record<SapColumn, DOMRect>> = {};
+  for (const [key, pattern] of Object.entries(SAP_COLUMN) as [SapColumn, string][]) {
+    const heading = textLeaves(rx(pattern), 60).find((el) => !el.closest('[role="listbox"]'));
+    if (!heading) return null;
+    out[key] = heading.getBoundingClientRect();
+  }
+  return out as Record<SapColumn, DOMRect>;
+}
+
+const centreX = (el: Element) => {
+  const r = el.getBoundingClientRect();
+  return r.left + r.width / 2;
+};
+const underColumn = (el: Element, column: DOMRect) => centreX(el) >= column.left - 2 && centreX(el) <= column.right + 2;
+
+interface SapLine {
+  row: HTMLTableRowElement;
+  /** The Document type box: SAP's dropdown, a locked input showing the chosen type. */
+  type: HTMLInputElement;
+}
+
+/** The bill lines on the page: the rows below the headings that have a Document type box. */
+function sapLines(cols = sapColumns()): SapLine[] {
+  if (!cols) return [];
+  const lines: SapLine[] = [];
+  for (const box of Array.from(document.querySelectorAll<HTMLInputElement>('input'))) {
+    if (!isVisible(box) || box.getBoundingClientRect().top < cols.type.bottom - 2 || !underColumn(box, cols.type)) continue;
+    const row = box.closest('tr');
+    if (row && !lines.some((l) => l.row === row)) lines.push({ row, type: box });
+  }
+  return lines;
+}
+
+/** "Total Room C…" shows a long type cut short; the box holds it whole, or its start. */
+const isType = (line: SapLine, documentType: string) => sameText(line.type, documentType);
+
+/** The line's box under a column (null when SAP has not drawn one there yet). */
+function sapCell(line: SapLine, column: DOMRect): HTMLInputElement | null {
+  return Array.from(line.row.querySelectorAll<HTMLInputElement>('input')).find((b) => isVisible(b) && underColumn(b, column)) ?? null;
+}
+
+/** The option of an open dropdown list with exactly this text — in SAP's list popup where there is one. */
+function sapOption(option: string): HTMLElement | null {
+  const want = new RegExp(`^\\s*${option.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\s*$`, 'i');
+  const hits = textLeaves(want, 80).filter((el) => !el.closest('tr') || Boolean(el.closest('[role="listbox"], [class*="istbox" i], [class*="opup" i]')));
+  const inList = hits.find((el) => el.closest('[role="listbox"], [role="option"], [class*="istbox" i], [class*="opup" i]'));
+  return inList ?? hits[0] ?? null;
+}
+
+/** Opens SAP's dropdown (its box, else the arrow beside it) and picks the option, as a person clicks it. */
+async function chooseSapOption(box: HTMLInputElement, option: string): Promise<void> {
+  press(box);
+  let item = await waitFor(() => sapOption(option), 2500);
+  if (!item) {
+    // The arrow: the clickable thing right after the box in its cell.
+    const cell = box.closest('td') ?? box.parentElement;
+    const arrow = Array.from(cell?.querySelectorAll<HTMLElement>('span, div, img, a') ?? [])
+      .find((el) => el !== box && !el.contains(box) && isVisible(el) && (box.compareDocumentPosition(el) & Node.DOCUMENT_POSITION_FOLLOWING) > 0);
+    if (arrow) {
+      press(arrow);
+      item = await waitFor(() => sapOption(option), 2500);
+    }
+  }
+  if (!item) {
+    escapeKey(box);
+    throw new Error(`the Document type list did not open, or it has no "${option}" — choose it yourself`);
+  }
+  item.scrollIntoView({ block: 'nearest' });
+  press(item);
+  await settle();
+}
+
+/** Types an amount into the line's box under `column` and waits for SAP's redraw. → a problem, or null. */
+async function typeSapAmount(documentType: string, column: SapColumn, value: number): Promise<string | null> {
+  const name = { type: 'Document type', total: 'Total Amount', discount: 'Discount in Amount', paid: 'Paid by Employee' }[column];
+  const find = () => {
+    const cols = sapColumns();
+    const line = cols ? sapLines(cols).find((l) => isType(l, documentType)) : undefined;
+    return cols && line ? sapCell(line, cols[column]) : null;
+  };
+  const box = await waitFor(find, 3000);
+  if (!box) return `${name}: box not found in the ${documentType} line`;
+  if (amountIn(box) === value) return null;
+  if (isLocked(box)) return `${name}: locked on the site (it shows "${box.value}")`;
+  typeKeys(box, String(value));
+  leave(box);
+  await settle();
+  const after = find();
+  const shown = amountIn(after);
+  flash(after ?? box, shown === value ? OUTLINE.filled : OUTLINE.failed, 2500);
+  return shown === value ? null : `${name}: ${value} was typed, the site shows "${after?.value ?? ''}"`;
+}
+
+/**
+ * One bill line: a Document type and its Total Amount, Discount 0 and Paid by Employee 0. Into an
+ * empty line on the page, else a new one from "Add line". A line of this type already on the page
+ * gets the amount when it shows 0 (the site can list types with 0.00); one with another amount is left alone.
+ */
+async function addSapRow(a: Extract<PageAction, { type: 'addSapRow' }>): Promise<{ message: string; warn: boolean; skipped?: boolean }> {
+  await settle();
+  const cols = await waitFor(() => sapColumns(), 3000);
+  if (!cols) throw new StepStopped('The bill lines table ("Document type") was not found — open the patient\'s request so its Bill details show, then press Fill again');
+
+  let line = sapLines(cols).find((l) => isType(l, a.documentType));
+  let added = false;
+  if (line) {
+    const shown = amountIn(sapCell(line, cols.total));
+    if (shown === a.amount) return { message: `a ${a.documentType} line with ${a.amount} is already there — not added again`, warn: false, skipped: true };
+    if (shown) {
+      return { message: `a ${a.documentType} line is already there with ${shown}; the bill's amount is ${a.amount} — check that line`, warn: true, skipped: true };
+    }
+  } else {
+    line = sapLines(cols).find((l) => !norm(l.type.value));
+    if (!line) {
+      const add = findClickable('^\\s*Add\\s*line\\s*$');
+      if (!add) throw new StepStopped('"Add line" was not found below the bill lines (the page layout has been saved for the developer)');
+      const before = sapLines(cols).length;
+      press(add);
+      await settle();
+      line = (await waitFor(() => {
+        const now = sapLines();
+        return now.length > before ? now.find((l) => !norm(l.type.value)) : null;
+      }, 5000)) ?? undefined;
+      if (!line) {
+        const said = problemsShown();
+        throw new Error(`"Add line" was pressed but no new line appeared${said ? ` — the site says: ${said}` : ''}; add this line yourself`);
+      }
+    }
+    await chooseSapOption(line.type, a.documentType);
+    const chosen = await waitFor(() => sapLines().find((l) => isType(l, a.documentType)), 4000);
+    if (!chosen) {
+      const said = problemsShown();
+      throw new Error(`"${a.documentType}" was picked, but the line does not show it${said ? ` — the site says: ${said}` : ''}; choose it yourself`);
+    }
+    added = true;
+  }
+
+  const problems = [await typeSapAmount(a.documentType, 'total', a.amount)].filter((p): p is string => Boolean(p));
+  if (problems.length) throw new Error(`${a.documentType} ${added ? 'was chosen' : 'is there'}, but ${problems.join('; ')} — enter its amount yourself`);
+  for (const column of ['discount', 'paid'] as const) {
+    const p = await typeSapAmount(a.documentType, column, 0);
+    if (p) problems.push(p);
+  }
+  return {
+    message: `${a.documentType} ${a.amount} ${added ? 'added' : 'entered in its line'}${problems.length ? ` — but ${problems.join('; ')}` : ''}`,
+    warn: problems.length > 0,
+  };
+}
+
+/** Invoice Amount, which the site adds up from the lines, against the lines filled. */
+async function checkSapTotal(rowsTotal: number): Promise<{ message: string; warn: boolean }> {
+  await settle();
+  const caption = textLeaves(rx('^\\s*Invoice\\s*Amount\\s*:?\\s*$'), 40)[0];
+  const shown = caption ? valueAfterCaption(caption) : null;
+  const site = shown ? Number(shown.replace(/,/g, '')) : NaN;
+  if (!Number.isFinite(site)) return { message: 'Invoice Amount not found on the page — compare it with the bill yourself', warn: true };
+  if (Math.abs(site - rowsTotal) <= 0.01) return { message: `Invoice Amount ${site} = the lines filled`, warn: false };
+  if (site === 0) return { message: `Invoice Amount still shows 0.00 — the site may add it up on Review; it should come to ${rowsTotal}`, warn: false };
+  return { message: `Invoice Amount on the site is ${site}; the lines filled come to ${rowsTotal} — check the lines`, warn: true };
+}
+
+/** The text printed after a caption in its row ("Patient Name : T Anil Kumar") — null when there is none. */
+function valueAfterCaption(caption: Element): string | null {
+  const row = caption.closest('tr') ?? caption.parentElement?.parentElement ?? null;
+  if (!row) return null;
+  const walker = document.createTreeWalker(row, NodeFilter.SHOW_TEXT);
+  let past = false;
+  for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+    if (caption.contains(node)) {
+      past = true;
+      continue;
+    }
+    if (!past) continue;
+    const text = norm(node.textContent);
+    if (text) return /:\s*$/.test(text) ? null : text;
+  }
+  return null;
+}
+
+// --------------------- TG GENCO Hospital CC Billing App (SAP Fiori / UI5, erp.tggenco.com)
+//
+// The app keeps its screens in one page: Hospital Billing Details, with an Investigation page
+// (its own address, #…/Investigation/<card no>) and the Room Rent and Pharmacy dialogs over it.
+// Its boxes are SAP's: an <input> inside SAP's own wrapper, with grey hint text ("Enter Bill
+// Number") and a caption SAP ties to it (aria-labelledby); its dropdowns are SAP's Select — a
+// box with role="combobox" that opens a list of role="option" items. Every change goes through
+// SAP's own handlers (focus, typing, change, leaving the box), as for a person. The dialogs are
+// closed with Save and Continue or Cancel, and Investigation is kept with Save All: never here.
+
+/** SAP draws its icons as characters of an icon font: not words. */
+const shownText = (el: Element) => norm((el instanceof HTMLInputElement ? el.value : el.textContent || '').replace(/[\uE000-\uF8FF]/g, ''));
+
+/** The dialog in front (SAP's Dialog: role="dialog"), or null when none is open. */
+function tgDialog(): HTMLElement | null {
+  const open = Array.from(document.querySelectorAll<HTMLElement>('[role="dialog"], [role="alertdialog"]')).filter(isVisible);
+  return open[open.length - 1] ?? null;
+}
+
+/** A dialog's title: the text its aria-labelledby names, else its header's. */
+function tgDialogTitle(dialog: HTMLElement): string {
+  const named = (dialog.getAttribute('aria-labelledby') || '').split(/\s+/).map((id) => (id ? shownText(document.getElementById(id) ?? document.createElement('i')) : '')).filter(Boolean);
+  if (named.length) return named.join(' ').slice(0, 60);
+  const head = dialog.querySelector('header, h1, h2, [class*="Title" i]');
+  return head ? shownText(head).slice(0, 60) : '';
+}
+
+/** A button by its whole caption (SAP's buttons are real <button>s, their icon a font character). */
+function tgButton(caption: string, scope: ParentNode = document): HTMLElement | null {
+  const r = rx(`^\\s*${caption}\\s*$`);
+  return Array.from(scope.querySelectorAll<HTMLElement>('button, [role="button"]'))
+    .find((b) => isVisible(b) && r.test(shownText(b)) && !isForbidden(b) && !(b.getAttribute('aria-disabled') === 'true' || (b as HTMLButtonElement).disabled)) ?? null;
+}
+
+/** The boxes in `root`, without those of a dialog when `root` is the page. */
+function tgBoxes(root: ParentNode): HTMLInputElement[] {
+  return Array.from(root.querySelectorAll<HTMLInputElement>('input:not([type=hidden]):not([type=checkbox]):not([type=radio]):not([type=file]):not([type=button])'))
+    .filter((b) => isVisible(b) && (root !== document || !b.closest('[role="dialog"], [role="alertdialog"]')));
+}
+
+/** The captions SAP ties to a box: aria-labelledby, and a <label for> its own id or its wrapper's. */
+function tgCaptions(box: HTMLInputElement): string[] {
+  const ids = (box.getAttribute('aria-labelledby') || '').split(/\s+/).filter(Boolean);
+  const own = box.id.replace(/-inner$/, '');
+  const labels = [box.id, own].filter(Boolean).map((id) => document.querySelector(`label[for="${CSS.escape(id)}"]`));
+  return [...ids.map((id) => document.getElementById(id)), ...labels].filter((el): el is HTMLElement => Boolean(el)).map((el) => shownText(el));
+}
+
+/**
+ * A box by its grey hint text, its caption, or the caption printed just before it — in `root`.
+ * `locked` takes a read-only box too (the totals the site works out).
+ */
+function tgField(pattern: string, root: ParentNode, locked = false): HTMLInputElement | null {
+  const r = rx(pattern);
+  const boxes = tgBoxes(root).filter((b) => locked || !(b.readOnly || b.disabled));
+  const hit = boxes.find((b) => r.test(norm(b.getAttribute('placeholder')))) ?? boxes.find((b) => tgCaptions(b).some((t) => r.test(t)));
+  if (hit) return hit;
+  const captions = Array.from(root.querySelectorAll<HTMLElement>('label, span, bdi, div'))
+    .filter((el) => isVisible(el) && !el.querySelector('input') && shownText(el).length < 60 && r.test(shownText(el)))
+    .filter((el) => root !== document || !el.closest('[role="dialog"], [role="alertdialog"]'));
+  for (let level = 1; level <= 4; level++) {
+    for (const c of captions) {
+      let block: Element | null = c;
+      for (let i = 0; i < level && block; i++) block = block.parentElement;
+      const box = block ? boxes.find((b) => block!.contains(b) && Boolean(c.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING)) : undefined;
+      if (box) return box;
+    }
+  }
+  return null;
+}
+
+/**
+ * A click as the mouse makes it, at the middle of `el`: SAP turns mousedown + mouseup on the same spot
+ * into its own "tap", which its buttons, dropdowns and lists act on. Refused for save / submit / cancel.
+ */
+function tgPress(el: HTMLElement): void {
+  const caption = clickCaptions(el).find((c) => FORBIDDEN_CLICK.test(c));
+  if (caption) throw new Error(`Refused to click "${caption}" — the extension never saves, submits or removes.`);
+  el.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+  const r = el.getBoundingClientRect();
+  const at = { bubbles: true, cancelable: true, view: window, clientX: r.left + r.width / 2, clientY: r.top + r.height / 2, button: 0 };
+  if (typeof PointerEvent === 'function') el.dispatchEvent(new PointerEvent('pointerdown', { ...at, buttons: 1, pointerType: 'mouse', isPrimary: true }));
+  el.dispatchEvent(new MouseEvent('mousedown', { ...at, buttons: 1 }));
+  if (typeof PointerEvent === 'function') el.dispatchEvent(new PointerEvent('pointerup', { ...at, buttons: 0, pointerType: 'mouse', isPrimary: true }));
+  el.dispatchEvent(new MouseEvent('mouseup', { ...at, buttons: 0 }));
+  el.dispatchEvent(new MouseEvent('click', { ...at, buttons: 0, detail: 1 }));
+}
+
+/**
+ * Presses one of SAP's buttons once: a plain click first — the full mouse press (tgPress) counted twice on
+ * "Add Row", which added two rows (first live run, 2026-12-17) — and the full press only when the click did
+ * nothing. → what `done` finds once the press took effect, or null.
+ */
+async function tgClick<T>(button: HTMLElement, done: () => T | null | undefined | false, timeout: number): Promise<T | null> {
+  const caption = clickCaptions(button).find((c) => FORBIDDEN_CLICK.test(c));
+  if (caption) throw new Error(`Refused to click "${caption}" — the extension never saves, submits or removes.`);
+  button.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+  button.click();
+  // Long enough for a slow screen: a second press on a page already moving on could open it twice.
+  const took = await waitFor(done, Math.min(timeout, 5000));
+  if (took) return took;
+  tgPress(button);
+  return waitFor(done, timeout);
+}
+
+/** "26,423.22" and "26423.22" are the same amount. */
+const sameShown = (shown: string, typed: string) => {
+  if (shown === typed) return true;
+  const a = Number(shown.replace(/,/g, ''));
+  const b = Number(typed.replace(/,/g, ''));
+  return shown.trim() !== '' && typed.trim() !== '' && Number.isFinite(a) && Number.isFinite(b) && a === b;
+};
+
+/** Enter in a box, as the keyboard sends it — SAP looks a code up on it. */
+function enterKey(box: HTMLElement): void {
+  for (const type of ['keydown', 'keyup'] as const) {
+    box.dispatchEvent(new KeyboardEvent(type, { bubbles: true, cancelable: true, key: 'Enter', code: 'Enter', keyCode: 13, which: 13 } as KeyboardEventInit));
+  }
+}
+
+/** Types into one of SAP's boxes and leaves it, then waits for SAP. → what the box shows afterwards. */
+async function tgType(box: HTMLInputElement, value: string, withEnter = false): Promise<string> {
+  box.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+  typeKeys(box, value);
+  if (withEnter) enterKey(box);
+  leave(box);
+  await settle(300, 4000);
+  return norm(box.value);
+}
+
+/** SAP marks a box it refuses (a date it cannot read): aria-invalid, or its error look. */
+const tgRefused = (box: HTMLInputElement) =>
+  box.getAttribute('aria-invalid') === 'true' || Boolean(box.closest('[class*="ErrorState" i], [class*="sapMInputBaseContentWrapperError"]'));
+
+/** The same date written the ways SAP's date boxes may take it: dd/mm/yyyy first (as the site shows dates). */
+function dateForms(value: string): string[] {
+  const m = /^(\d{2})\/(\d{2})\/(\d{4})$/.exec(value);
+  if (!m) return [value];
+  const month = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'][Number(m[2]) - 1];
+  return [value, `${m[1]}.${m[2]}.${m[3]}`, `${m[1]}-${m[2]}-${m[3]}`, `${month} ${Number(m[1])}, ${m[3]}`];
+}
+
+/** The dialog that is open must be this one (by its title) — or none, for the page. */
+function tgScope(scope: 'dialog' | 'page'): ParentNode {
+  const dialog = tgDialog();
+  if (scope === 'dialog') {
+    if (!dialog) throw new StepStopped('The dialog is not open — press Fill again, so FillPilot opens it');
+    return dialog;
+  }
+  if (dialog) {
+    throw new StepStopped(`The "${tgDialogTitle(dialog) || 'dialog'}" is open over the page — finish it (Save and Continue) or close it (Cancel) yourself, then press Fill again`);
+  }
+  return document;
+}
+
+/** A box of the open dialog or of the page, typed and left as a person does; a date tried in SAP's other ways when refused. */
+async function tgSetField(a: Extract<PageAction, { type: 'tgField' }>): Promise<{ message: string; warn: boolean }> {
+  await settle(300, 4000);
+  const root = tgScope(a.scope);
+  const box = await waitFor(() => tgField(a.field, root), 3000);
+  if (!box) {
+    const locked = tgField(a.field, root, true);
+    if (locked) throw new Error(`"${readable(a.field)}" is locked on the site (it shows "${locked.value}") — enter it yourself if it is wrong`);
+    throw new StepStopped(`"${readable(a.field)}" was not found ${a.scope === 'dialog' ? 'in the dialog' : 'on the page'} (the page layout has been saved for the developer)`);
+  }
+  if (sameShown(norm(box.value), a.value) && !tgRefused(box)) return { message: `${readable(a.field)}: ${a.value} is there already`, warn: false };
+  const forms = dateForms(a.value);
+  for (const [i, form] of forms.entries()) {
+    const shown = await tgType(box, form);
+    if (shown && !tgRefused(box)) {
+      flash(box, OUTLINE.filled, 2500);
+      if (i > 0) return { message: `${readable(a.field)}: the site did not take ${a.value}, it took ${form} — check it shows ${a.value}`, warn: true };
+      if (!sameShown(shown, form)) return { message: `${readable(a.field)}: ${form} was typed, the site shows "${shown}" — check it`, warn: true };
+      return { message: `${readable(a.field)} = ${form}`, warn: false };
+    }
+    if (forms.length === 1) break;
+  }
+  flash(box, OUTLINE.failed, 2500);
+  const said = problemsShown();
+  throw new Error(`${a.value} was typed, but the site did not take it in "${readable(a.field)}"${said ? ` — it says: ${said}` : ''}; enter it yourself`);
+}
+
+/** SAP's dropdown: its Select (a box with role="combobox", or SAP's own class), or a ComboBox's typing box. */
+const isTgSelect = (el: Element) => el.getAttribute('role') === 'combobox' || /(^|\s)sapMSlt(\s|$)/.test(typeof el.className === 'string' ? el.className : '');
+const TG_SELECTS = '[role="combobox"], .sapMSlt';
+
+/**
+ * The option a dropdown shows: SAP's label inside the box, not the hidden helper text it keeps there too
+ * (for screen readers), which would make "CGHS" read as "CGHS Select" and look like another option.
+ */
+function tgChosen(select: HTMLElement): string {
+  if (select instanceof HTMLInputElement) return norm(select.value);
+  const label = select.querySelector<HTMLElement>('.sapMSltLabel, [id$="-label"], [class*="SltLabel" i]');
+  if (label) return shownText(label);
+  const shown = Array.from(select.querySelectorAll<HTMLElement>('*'))
+    .filter((el) => !el.children.length && isVisible(el))
+    .map((el) => shownText(el))
+    .filter(Boolean);
+  return norm(shown.join(' ')) || shownText(select);
+}
+
+/** The dropdown shows this option (case aside; a word SAP adds after it does not count). */
+const showsOption = (select: HTMLElement, option: string) => {
+  const shown = tgChosen(select).toLowerCase();
+  const want = option.toLowerCase();
+  return shown === want || shown.startsWith(`${want} `);
+};
+
+/** The open list's option with exactly this text — never the text shown in a dropdown's own box. */
+function tgOption(option: string, owner: Element): HTMLElement | null {
+  const want = new RegExp(`^\\s*${escapeRx(option)}\\s*$`, 'i');
+  return Array.from(document.querySelectorAll<HTMLElement>('[role="option"], li'))
+    .filter((el) => isVisible(el) && !owner.contains(el) && want.test(shownText(el)))
+    .find((el) => el.closest('[role="listbox"], [class*="SelectList" i], [class*="Popover" i], [class*="Picker" i]') || el.getAttribute('role') === 'option') ?? null;
+}
+
+/** Opens SAP's dropdown and picks the option, as a person clicks it; F4 (SAP's "open the list") when a click does not open it. */
+async function tgChoose(select: HTMLElement, option: string, what: string): Promise<void> {
+  if (showsOption(select, option)) return;
+  if (select instanceof HTMLInputElement) {
+    // A ComboBox: the option typed, Enter takes it.
+    const shown = await tgType(select, option, true);
+    if (shown.toLowerCase() !== option.toLowerCase() || tgRefused(select)) throw new Error(`"${option}" was typed in ${what}, but it shows "${shown}" — choose it yourself`);
+    return;
+  }
+  select.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+  tgPress(select);
+  let item = await waitFor(() => tgOption(option, select), 2000);
+  if (!item) {
+    select.focus({ preventScroll: true });
+    for (const type of ['keydown', 'keyup'] as const) {
+      select.dispatchEvent(new KeyboardEvent(type, { bubbles: true, cancelable: true, key: 'F4', code: 'F4', keyCode: 115, which: 115 } as KeyboardEventInit));
+    }
+    item = await waitFor(() => tgOption(option, select), 2000);
+  }
+  if (!item) {
+    escapeKey(select);
+    throw new Error(`the ${what} list did not open, or it has no "${option}" — choose it yourself`);
+  }
+  item.scrollIntoView({ block: 'nearest' });
+  tgPress(item);
+  await settle(300, 4000);
+  if (!showsOption(select, option)) {
+    throw new Error(`"${option}" was picked in ${what}, but it shows "${tgChosen(select)}" — choose it yourself`);
+  }
+}
+
+/**
+ * A table's columns, from their headings: each runs from its heading's left edge to the next heading's.
+ * SAP may draw headings apart from the rows, so rows are matched to columns by where they sit.
+ */
+function tgColumns<K extends string>(headings: Record<K, string>, root: ParentNode, optional: K[] = []): Record<K, { left: number; right: number; bottom: number }> | null {
+  const found: { key: K; left: number; bottom: number }[] = [];
+  for (const [key, pattern] of Object.entries(headings) as [K, string][]) {
+    const leaf = textLeaves(rx(pattern), 40).find((el) => (root === document ? !el.closest('[role="dialog"], [role="alertdialog"]') : (root as Element).contains(el))
+      && !el.closest('[role="listbox"], [role="option"]'));
+    if (!leaf) {
+      if (optional.includes(key)) continue;
+      return null;
+    }
+    const cell = leaf.closest('th, [role="columnheader"]') ?? leaf;
+    const rect = cell.getBoundingClientRect();
+    found.push({ key, left: rect.left, bottom: rect.bottom });
+  }
+  found.sort((a, b) => a.left - b.left);
+  const out = {} as Record<K, { left: number; right: number; bottom: number }>;
+  found.forEach((c, i) => { out[c.key] = { left: c.left - 4, right: (found[i + 1]?.left ?? Infinity) - 4, bottom: c.bottom }; });
+  return out;
+}
+
+const centreY = (el: Element) => {
+  const r = el.getBoundingClientRect();
+  return r.top + r.height / 2;
+};
+const inColumn = (el: Element, c: { left: number; right: number; bottom: number }) => centreX(el) >= c.left && centreX(el) < c.right && el.getBoundingClientRect().top >= c.bottom - 2;
+const sameLine = (a: Element, b: Element) => Math.abs(centreY(a) - centreY(b)) <= Math.max(10, a.getBoundingClientRect().height / 2);
+
+/** What a cell shows: its box's value, else its text. */
+const cellText = (el: Element | null) => (el ? shownText(el) : '');
+
+const TG_INVESTIGATION = {
+  sno: '^\\s*S\\.?\\s*No\\.?\\s*$', type: '^\\s*Tariff\\s*Type\\s*$', bill: '^\\s*Bill\\s*No\\.?\\s*$', qty: '^\\s*Qty\\.?\\s*$', code: '^\\s*O\\s*Code\\s*$',
+  desc: '^\\s*Injury\\s*Description\\s*$', amount: '^\\s*Hosp\\.?\\s*Bill\\s*Amount\\s*$', rate: '^\\s*Tariff\\s*Rate\\s*$', utr: '^\\s*UTR\\s*$',
+} as const;
+type TgInvColumn = keyof typeof TG_INVESTIGATION;
+const tgInvColumns = () => tgColumns(TG_INVESTIGATION, document, ['sno', 'rate', 'utr']);
+
+interface TgInvLine {
+  code: HTMLInputElement;
+  type: HTMLElement | null;
+  bill: HTMLInputElement | null;
+  qty: HTMLInputElement | null;
+  desc: HTMLElement | null;
+  amount: HTMLElement | null;
+}
+
+/** The Investigation rows on the page: one per OCode box, with the row's other boxes beside it. */
+function tgInvLines(cols = tgInvColumns()): TgInvLine[] {
+  if (!cols) return [];
+  const boxes = tgBoxes(document);
+  const selects = Array.from(document.querySelectorAll<HTMLElement>(TG_SELECTS)).filter((el) => isVisible(el) && isTgSelect(el));
+  const texts = Array.from(document.querySelectorAll<HTMLElement>('span, bdi, div')).filter((el) => isVisible(el) && !el.children.length);
+  const under = <T extends Element>(list: T[], column: TgInvColumn, code: Element) => list.find((el) => inColumn(el, cols[column]) && sameLine(el, code)) ?? null;
+  return boxes
+    .filter((b) => inColumn(b, cols.code))
+    .sort((a, b) => centreY(a) - centreY(b))
+    .map((code) => ({
+      code,
+      type: under(selects, 'type', code) ?? under(boxes, 'type', code),
+      bill: under(boxes, 'bill', code),
+      qty: under(boxes, 'qty', code),
+      desc: under(boxes, 'desc', code) ?? under(texts, 'desc', code),
+      amount: under(boxes, 'amount', code) ?? under(texts, 'amount', code),
+    }));
+}
+
+/** A number a box or cell shows ("61050.00", "6,105.00") — null when none. */
+function tgAmount(el: HTMLElement | null): number | null {
+  const t = cellText(el).replace(/,/g, '');
+  const n = Number(t);
+  return t && Number.isFinite(n) ? n : null;
+}
+
+/** One Investigation row: Tariff Type CGHS, Bill No., Qty, then OCode — after which the site looks the code up. */
+async function tgInvestigationRow(a: Extract<PageAction, { type: 'tgInvestigationRow' }>): Promise<{ message: string; warn: boolean; skipped?: boolean }> {
+  await settle(300, 4000);
+  tgScope('page');
+  const cols = await waitFor(() => tgInvColumns(), 4000);
+  if (!cols) throw new StepStopped('The Investigation Line Items table was not found — open Investigation, then press Fill again');
+  const code = a.code.toUpperCase();
+
+  const there = tgInvLines(cols).find((l) => norm(l.code.value).toUpperCase() === code);
+  if (there) {
+    const qty = amountIn(there.qty);
+    if (qty === a.qty) return { message: `${code} × ${a.qty} is there already — not added again`, warn: false, skipped: true };
+    // The row of this code with another Qty (an earlier fill, or typed by hand): its Qty set to the bill's — the site prices it again.
+    if (!there.qty || there.qty.readOnly || there.qty.disabled) {
+      return { message: `${code} is there already with Qty ${there.qty?.value ?? '?'}; the bill has ${a.qty} — change it yourself`, warn: true, skipped: true };
+    }
+    await tgType(there.qty, String(a.qty));
+    const row = tgInvLines().find((l) => norm(l.code.value).toUpperCase() === code) ?? there;
+    const shown = amountIn(row.qty);
+    flash(row.qty ?? there.code, shown === a.qty ? OUTLINE.filled : OUTLINE.failed, 2500);
+    if (shown !== a.qty) throw new Error(`${code}: Qty ${qty ?? '?'} on the site; ${a.qty} was typed, but it shows "${row.qty?.value ?? ''}" — change it yourself`);
+    await waitFor(() => (tgAmount(row.amount) ?? 0) > 0, 4000);
+    const amount = tgAmount(row.amount);
+    const off = amount != null && a.billAmount != null && Math.abs(amount - a.billAmount) > 0.5;
+    return {
+      message: `${code}: Qty changed from ${qty ?? '?'} to ${a.qty}${amount != null ? `, ₹${amount}` : ''}${off ? ` — the bill has ₹${a.billAmount}; check Qty and the code` : ''}`,
+      warn: off,
+    };
+  }
+
+  // A row with no OCode: empty, or left half done by an earlier try (this bill's Bill No., no item named) — used again, not left behind.
+  const empty = (l: TgInvLine) => !norm(l.code.value) && (!norm(l.bill?.value) || norm(l.bill?.value) === (a.billNo ?? '')) && !cellText(l.desc);
+  let line = tgInvLines(cols).find(empty);
+  let added = false;
+  if (!line) {
+    const add = tgButton('Add\\s*Row');
+    if (!add) throw new StepStopped('"Add Row" was not found above the Investigation rows (the page layout has been saved for the developer)');
+    const before = tgInvLines(cols).length;
+    line = (await tgClick(add, () => {
+      const now = tgInvLines();
+      return now.length > before ? now.find(empty) : null;
+    }, 6000)) ?? undefined;
+    if (!line) {
+      const said = problemsShown();
+      throw new Error(`"Add Row" was pressed but no new row appeared${said ? ` — the site says: ${said}` : ''}; add ${code} yourself`);
+    }
+    added = true;
+  }
+  // The row's boxes, found again after each change: SAP may draw the row anew.
+  const again = () => tgInvLines().find((l) => l.code === line!.code) ?? tgInvLines().find((l) => norm(l.code.value).toUpperCase() === code) ?? line!;
+  const problems: string[] = [];
+
+  if (line.type && isTgSelect(line.type) && !showsOption(line.type, 'CGHS')) {
+    try {
+      await tgChoose(line.type, 'CGHS', 'Tariff Type');
+    } catch (err) {
+      problems.push(err instanceof Error ? err.message : String(err));
+    }
+  }
+  if (a.billNo) {
+    const box = again().bill;
+    if (!box) problems.push('Bill No. box not found in the row');
+    else if (norm(box.value) !== a.billNo && (await tgType(box, a.billNo)) !== a.billNo) problems.push(`Bill No. shows "${box.value}"`);
+  }
+  const qtyBox = again().qty;
+  if (!qtyBox) throw new Error(`the Qty box was not found in the row — enter ${code} × ${a.qty} yourself`);
+  if (amountIn(qtyBox) !== a.qty) await tgType(qtyBox, String(a.qty));
+
+  // OCode: picked from SAP's suggestions when it offers the code as it is typed, else Enter and leave the box.
+  const codeBox = again().code;
+  const appeared: HTMLElement[] = [];
+  const observer = new MutationObserver((records) => {
+    for (const record of records) for (const node of Array.from(record.addedNodes)) if (node instanceof HTMLElement) appeared.push(node);
+  });
+  observer.observe(document.body, { childList: true, subtree: true });
+  try {
+    codeBox.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+    typeKeys(codeBox, code);
+    const offer = await waitFor(() => {
+      const fresh = appeared.filter((el) => el.isConnected);
+      return Array.from(document.querySelectorAll<HTMLElement>('[role="option"], li'))
+        .find((el) => isVisible(el) && fresh.some((f) => f.contains(el)) && codeToken(code).test(shownText(el)) && !isForbidden(el)) ?? null;
+    }, 1500);
+    if (offer) tgPress(offer);
+    else enterKey(codeBox);
+  } finally {
+    observer.disconnect();
+  }
+  leave(codeBox);
+  await settle(300, 4000);
+
+  // The site names the item and prices it once it knows the code.
+  const looked = await waitFor(() => {
+    const l = again();
+    return cellText(l.desc) || (tgAmount(l.amount) ?? 0) > 0 ? l : null;
+  }, 10000);
+  const now = again();
+  flash(now.code, looked ? OUTLINE.filled : OUTLINE.failed, 2500);
+  if (now.qty && amountIn(now.qty) != null && amountIn(now.qty) !== a.qty) problems.push(`Qty shows "${now.qty?.value ?? ''}" after the code was looked up (${a.qty} typed)`);
+  if (!looked) {
+    const said = problemsShown();
+    throw new Error(`${code} was typed, but the site did not name or price it${said ? ` — it says: ${said}` : ''}; check the code on the site (OCode's search button)`);
+  }
+  const amount = tgAmount(now.amount);
+  const name = cellText(now.desc).slice(0, 60);
+  // The site prices the code itself; a price far from the bill's usually means another unit (oxygen: hours, not days).
+  if (amount != null && a.billAmount != null && Math.abs(amount - a.billAmount) > 0.5) {
+    problems.push(`the site prices it at ₹${amount}, the bill has ₹${a.billAmount} — check Qty (the site may count another unit) and the code`);
+  }
+  return {
+    message: `${code} × ${a.qty}${name ? ` — ${name}` : ''}${amount != null ? `, ₹${amount}` : ''}${added ? '' : ' (in an empty row)'}${problems.length ? ` — but ${problems.join('; ')}` : ''}`,
+    warn: problems.length > 0,
+  };
+}
+
+const TG_ROOM = { type: '^\\s*Room\\s*Type\\s*$', days: '^\\s*No\\.?\\s*of\\s*Days\\s*$', rent: '^\\s*Room\\s*Rent\\s*$' } as const;
+
+interface TgRoomLine {
+  type: HTMLElement;
+  days: HTMLInputElement | null;
+  rent: HTMLInputElement | null;
+}
+
+/** The Room Rent dialog's rows: one per Room Type dropdown, with No. of Days and Room Rent beside it. */
+function tgRoomLines(dialog: HTMLElement): TgRoomLine[] {
+  const cols = tgColumns(TG_ROOM, dialog);
+  if (!cols) return [];
+  const boxes = tgBoxes(dialog);
+  return Array.from(dialog.querySelectorAll<HTMLElement>(TG_SELECTS))
+    .filter((el) => isVisible(el) && isTgSelect(el) && inColumn(el, cols.type))
+    .sort((a, b) => centreY(a) - centreY(b))
+    .map((type) => ({
+      type,
+      days: boxes.find((b) => inColumn(b, cols.days) && sameLine(b, type)) ?? null,
+      rent: boxes.find((b) => inColumn(b, cols.rent) && sameLine(b, type)) ?? null,
+    }));
+}
+
+/** The dialog must be Room Rent's. */
+function tgRoomDialog(): HTMLElement {
+  const dialog = tgDialog();
+  if (!dialog || !/Room\s*Rent/i.test(`${tgDialogTitle(dialog)} ${shownText(dialog).slice(0, 200)}`)) {
+    throw new StepStopped('The Room Rent dialog is not open — press Fill again, so FillPilot opens it');
+  }
+  return dialog;
+}
+
+/** One Room Rent row: Room Type, No. of Days and Room Rent, in the row of that type, else the first one not used. */
+async function tgRoomRow(a: Extract<PageAction, { type: 'tgRoomRow' }>): Promise<{ message: string; warn: boolean; skipped?: boolean }> {
+  await settle(300, 4000);
+  const dialog = tgRoomDialog();
+  const lines = tgRoomLines(dialog);
+  if (!lines.length) throw new StepStopped('The Room Breakdown rows (Room Type, No. of Days, Room Rent) were not found in the dialog (the page layout has been saved for the developer)');
+  const isType = (l: TgRoomLine) => showsOption(l.type, a.roomType);
+  let line = lines.find(isType);
+  if (line && amountIn(line.days) === a.days && amountIn(line.rent) === a.rent) {
+    return { message: `${a.roomType}: ${a.days} day(s), Room Rent ${a.rent} is there already`, warn: false, skipped: true };
+  }
+  const unused = (l: TgRoomLine) => !tgChosen(l.type) || /^select\b/i.test(tgChosen(l.type));
+  if (!line) {
+    line = lines.find(unused);
+    if (!line) throw new Error(`no unused row in Room Breakdown — enter ${a.roomType}, ${a.days} day(s), Room Rent ${a.rent} yourself`);
+    await tgChoose(line.type, a.roomType, 'Room Type');
+  }
+  const row = () => tgRoomLines(tgRoomDialog()).find(isType);
+  const problems: string[] = [];
+  for (const [key, value, name] of [['days', a.days, 'No. of Days'], ['rent', a.rent, 'Room Rent']] as const) {
+    const box = row()?.[key];
+    if (!box) {
+      problems.push(`${name} box not found in the row`);
+      continue;
+    }
+    if (amountIn(box) === value) continue;
+    await tgType(box, String(value));
+    const shown = amountIn(row()?.[key]);
+    if (shown !== value) problems.push(`${name}: ${value} was typed, the site shows "${row()?.[key]?.value ?? ''}"`);
+  }
+  const done = row();
+  for (const box of [done?.days, done?.rent]) if (box) flash(box, problems.length ? OUTLINE.failed : OUTLINE.filled, 2500);
+  if (problems.length) throw new Error(`${a.roomType} chosen, but ${problems.join('; ')} — enter them yourself`);
+  return { message: `${a.roomType}: ${a.days} day(s), Room Rent ${a.rent}`, warn: false };
+}
+
+/** The dialog's Total No. of Days and Total Room Rent, which the site works out, against the bill's. */
+async function tgCheckRoomTotal(a: Extract<PageAction, { type: 'tgCheckRoomTotal' }>): Promise<{ message: string; warn: boolean }> {
+  await settle(300, 4000);
+  const dialog = tgRoomDialog();
+  const total = amountIn(tgField('^\\s*Total\\s*Room\\s*Rent\\s*:?\\s*$', dialog, true));
+  const days = amountIn(tgField('^\\s*Total\\s*No\\.?\\s*of\\s*Days\\s*:?\\s*$', dialog, true));
+  if (total == null) return { message: 'Total Room Rent not found in the dialog — compare it with the bill yourself', warn: true };
+  const said = [`Total Room Rent ${total}`, ...(days != null ? [`Total No. of Days ${days}`] : [])].join(', ');
+  if (Math.abs(total - a.total) <= 0.01 && (days == null || days === a.days)) return { message: `${said} = the bill's room rent`, warn: false };
+  return {
+    message: `${said} on the site; the bill has ${a.total} for ${a.days} day(s) — check the Room Rent rows before Save and Continue`,
+    warn: true,
+  };
+}
+
+/** Brings up a screen of the app: Investigation, or the Room Rent or Pharmacy dialog; 'main' only checks the page shows. */
+async function tgOpen(screen: Extract<PageAction, { type: 'tgOpen' }>['screen']): Promise<string> {
+  await settle(300, 4000);
+  const dialog = tgDialog();
+  const title = dialog ? tgDialogTitle(dialog) || shownText(dialog).slice(0, 40) : '';
+  const want = { investigation: null, room: /Room\s*Rent/i, pharmacy: /Pharmacy/i, main: null }[screen];
+  if (dialog && want && want.test(`${title} ${shownText(dialog).slice(0, 200)}`)) return `the ${title || screen} dialog is open`;
+  if (dialog) {
+    throw new StepStopped(`The "${title || 'dialog'}" is open over the page — finish it (Save and Continue) or close it (Cancel) yourself, then press Fill again`);
+  }
+  const onInvestigation = Boolean(tgInvColumns());
+  if (screen === 'investigation') {
+    if (onInvestigation) return 'Investigation is open';
+    const button = tgButton('Investigation');
+    if (!button) throw new StepStopped('The Investigation button was not found — open the patient\'s Hospital Billing Details, then press Fill again');
+    if (!(await tgClick(button, () => tgInvColumns(), 15000))) {
+      throw new StepStopped('Investigation was pressed, but its Line Items table did not show — open it yourself, then press Fill again');
+    }
+    await settle(300, 4000);
+    return 'Investigation opened';
+  }
+  if (onInvestigation) {
+    throw new StepStopped('This is the Investigation page — go back to Hospital Billing Details (the ← at the top left; press Save All first if you have not), then press Fill again');
+  }
+  if (screen === 'main') {
+    if (!tgField('Discharge\\s*Date', document)) throw new StepStopped('Hospital Billing Details (with Discharge Date) is not showing — open the patient\'s bill, then press Fill again');
+    return 'Hospital Billing Details is showing';
+  }
+  const caption = screen === 'room' ? 'Room\\s*Rent' : 'Pharmacy';
+  const button = tgButton(caption);
+  if (!button) throw new StepStopped(`The ${screen === 'room' ? 'Room Rent' : 'Pharmacy'} button was not found — open the patient's Hospital Billing Details, then press Fill again`);
+  const opened = await tgClick(button, () => {
+    const d = tgDialog();
+    return d && want!.test(`${tgDialogTitle(d)} ${shownText(d).slice(0, 200)}`) ? d : null;
+  }, 8000);
+  if (!opened) throw new StepStopped(`${screen === 'room' ? 'Room Rent' : 'Pharmacy'} was pressed, but its dialog did not open — open it yourself, then press Fill again`);
+  await settle(300, 4000);
+  return `the ${tgDialogTitle(opened) || screen} dialog opened`;
+}
+
 /**
  * Where an action's row or field is, to find it again when the person asks to
  * see it. A procedure row is known by its name on the site, so only once it
@@ -1924,6 +2716,9 @@ function spotOf(a: PageAction, name?: string): PageSpot | null {
     case 'setDateTime': return { kind: 'field', field: a.field, ...(a.id ? { id: a.id } : {}) };
     case 'addBhelRow': return { kind: 'bhelRow', serviceType: a.serviceType, ...(a.byRemarks ? { remarks: a.remarks } : {}) };
     case 'checkBhelTotals': return { kind: 'field', field: BHEL_TOTAL };
+    case 'tgField': return { kind: 'field', field: a.field };
+    case 'tgInvestigationRow': return { kind: 'tgRow', code: a.code };
+    case 'tgRoomRow': return { kind: 'tgRow', roomType: a.roomType };
     default: return null;
   }
 }
@@ -1950,6 +2745,14 @@ export async function runActions(actions: PageAction[]): Promise<ActionResult[]>
         case 'setDateTime': ({ message, warn } = await setDateTime(a.field, a.value, a.id)); break;
         case 'addBhelRow': ({ message, warn, skipped } = await addBhelRow(a)); break;
         case 'checkBhelTotals': ({ message, warn } = await checkBhelTotals(a.rowsTotal, a.netAmount, a.notFilled)); break;
+        case 'setSapField': ({ message, warn } = await setSapField(a.field, a.value)); break;
+        case 'addSapRow': ({ message, warn, skipped } = await addSapRow(a)); break;
+        case 'checkSapTotal': ({ message, warn } = await checkSapTotal(a.rowsTotal)); break;
+        case 'tgOpen': message = await tgOpen(a.screen); break;
+        case 'tgField': ({ message, warn } = await tgSetField(a)); break;
+        case 'tgInvestigationRow': ({ message, warn, skipped } = await tgInvestigationRow(a)); break;
+        case 'tgRoomRow': ({ message, warn, skipped } = await tgRoomRow(a)); break;
+        case 'tgCheckRoomTotal': ({ message, warn } = await tgCheckRoomTotal(a)); break;
         default: throw new Error('Unknown action');
       }
       const spot = spotOf(a, name);
@@ -2024,6 +2827,15 @@ export function spotElements(spot: PageSpot): HTMLElement[] {
       const row = bhelRowOf(spot.serviceType, spot.remarks);
       return row ? rowParts(row) : [];
     }
+    case 'tgRow': {
+      if (spot.code) {
+        const line = tgInvLines().find((l) => norm(l.code.value).toUpperCase() === spot.code!.toUpperCase());
+        return line ? [line.bill, line.qty, line.code].filter((el): el is HTMLInputElement => Boolean(el)) : [];
+      }
+      const dialog = tgDialog();
+      const line = dialog && spot.roomType ? tgRoomLines(dialog).find((l) => showsOption(l.type, spot.roomType!)) : undefined;
+      return line ? [line.type, line.days, line.rent].filter((el): el is HTMLElement => Boolean(el)) : [];
+    }
     default:
       return [];
   }
@@ -2059,17 +2871,35 @@ export function readIdentity(): PageIdentity {
   // "Logged in as YASODHA HEALTHCARE SERVICES PVT. LTD.(HITECH CITY)(0610),HYDERABAD (Telangana)": the number in brackets.
   // No \b after "as": the page breaks the line there (<br>), so its text runs on — "Logged in asYASODHA…".
   const login = /Logged\s*in\s*as.{0,200}?\(\s*(\d{2,10})\s*\)/i.exec(text);
-  let ipNumber = ip ? ip[1] : null;
+  // TG GENCO's Hospital Billing Details: "Inpatient No.: 140124" and "Patient Name: SHOBA …" in SAP's form, whose
+  // captions and values run together in the page's text ("…DERANGULARelationship:"): the name ends at the next caption.
+  const inpatient = /Inpatient\s*No\.?\s*:?\s*(\d{4,})/i.exec(text);
+  const tgName = inpatient
+    ? /Patient\s*Name\s*:?\s*([A-Za-z][A-Za-z .]{1,60}?)\s*(?=Relationship|Doctor\s*Name|Hospital\s*Mail|Admission\s*Date|Inpatient|Disease|$)/.exec(text)
+    : null;
+  let ipNumber = ip ? ip[1] : inpatient ? inpatient[1] : null;
   if (!ipNumber && /Hospital\s*IPD\s*No/i.test(text)) {
     const box = findField(IPD_BOX) ?? findField(IPD_BOX, true);
     const value = box && !(box instanceof HTMLSelectElement) ? norm(box.value) : '';
     if (/^\d{4,}$/.test(value)) ipNumber = value;
   }
+  // POWERGRID's Bill details print "Patient Name : T Anil Kumar   Patient Age 51" in captions and cells of their own,
+  // the name in mixed case — read after the captions (the request list's headings have no value after them).
+  const after = (pattern: string, fits: (value: string) => boolean) => {
+    for (const caption of textLeaves(rx(pattern), 30)) {
+      const value = valueAfterCaption(caption);
+      if (value && fits(value)) return value;
+    }
+    return null;
+  };
+  const shownName = name || !/\bPatient\s*Age\b/i.test(text) ? null : after('^\\s*Patient\\s*Name\\s*:?\\s*$', (v) => /^[A-Za-z][A-Za-z .]{1,60}$/.test(v) && !/^Patient\s*(Name|Age)\b/i.test(v));
+  const age = /\bPatient\s*Age\b/i.test(text) ? after('^\\s*Patient\\s*Age\\s*:?\\s*$', (v) => /^\d{1,3}$/.test(v)) : null;
   return {
     ipNumber,
     admissionNumber: admission ? admission[1] : null,
-    patientName: name ? norm(name[1]) : null,
+    patientName: name ? norm(name[1]) : tgName ? norm(tgName[1]) : shownName,
     ...(login ? { loginId: login[1] } : {}),
+    ...(age ? { patientAge: age } : {}),
   };
 }
 
@@ -2108,7 +2938,8 @@ export function describePage(probes: string[] = []): PageOutline {
     .filter(Boolean)
     .join(' ');
   return {
-    url: location.origin + location.pathname,
+    // SAP puts the login session in the path (";sap-ext-sid=…", POWERGRID): never copied.
+    url: location.origin + location.pathname.replace(/;.*$/, ''),
     title: document.title,
     tabs: visible('[role="tab"], .nav-link, .nav-tabs li, .tab, .step-tab').map((e) => textOf(e)).filter(Boolean).slice(0, 30),
     headings: visible('h1, h2, h3, h4, h5, h6, legend, .card-header, .card-title').map((e) => textOf(e).slice(0, 80)).filter(Boolean).slice(0, 40),
@@ -2164,6 +2995,16 @@ export function describePage(probes: string[] = []): PageOutline {
       };
     }),
     frames: document.querySelectorAll('iframe, frame').length,
+    frameAddresses: Array.from(document.querySelectorAll<HTMLIFrameElement | HTMLFrameElement>('iframe, frame')).map((f) => {
+      const src = f.getAttribute('src');
+      if (!src) return '(no address)';
+      try {
+        const u = new URL(src, location.href);
+        return u.protocol === 'about:' || u.protocol === 'javascript:' ? `(${u.protocol.slice(0, -1)})` : u.origin + u.pathname.replace(/;.*$/, '');
+      } catch {
+        return '(unreadable address)';
+      }
+    }),
     shadowHosts: Array.from(document.querySelectorAll('*')).filter((el) => el.shadowRoot).length,
   };
 }

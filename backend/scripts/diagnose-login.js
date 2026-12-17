@@ -5,9 +5,13 @@ require('dotenv').config();
 const bcrypt = require('bcryptjs');
 const db = require('../src/db');
 
-const API = `http://localhost:${Number(process.env.PORT) || 4100}`;
+// 127.0.0.1, not "localhost": Node may try IPv6 (::1) first, and the server listens on IPv4 (HOST=0.0.0.0).
+const SCHEME = process.env.TLS_CERT_FILE && process.env.TLS_KEY_FILE ? 'https' : 'http';
+if (SCHEME === 'https') process.env.NODE_TLS_REJECT_UNAUTHORIZED = '0'; // this PC's own server, its certificate is for the IP
+const API = `${SCHEME}://127.0.0.1:${Number(process.env.PORT) || 4100}`;
 
 (async () => {
+  console.log(`now: ${new Date().toISOString()}`);
   try {
     const health = await fetch(`${API}/api/health`).then((r) => r.status);
     console.log(`API ${API}: health ${health}`);
@@ -47,6 +51,11 @@ const API = `http://localhost:${Number(process.env.PORT) || 4100}`;
     });
     const body = await res.json();
     console.log(`login as "${username}" with .env password: HTTP ${res.status} ${res.ok ? 'OK — token issued for ' + body.user.fullName : body.error}`);
+    if (res.ok) console.log('=> The backend accepts the .env password. In the browser, type ADMIN_PASSWORD exactly (not PGPASSWORD; clear any saved password).');
+    else if (rows.some((u) => u.username.toLowerCase() === username.toLowerCase())) {
+      console.log(`=> The server on port ${Number(process.env.PORT) || 4100} refused a password that matches ${process.env.PGDATABASE}: it is another server, with another database.`
+        + ' Run: netstat -ano | findstr :4100');
+    }
   } catch (err) {
     console.log(`login request failed: ${err.message}`);
   }

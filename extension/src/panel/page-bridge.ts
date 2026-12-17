@@ -37,11 +37,29 @@ export function siteKey(address: string | URL | null | undefined): string | null
   }
 }
 
+/**
+ * Sites whose form comes from another address, inside their own page: one Enable covers both.
+ * POWERGRID's PRANIT portal shows its Bill details from SAP's srm.powergrid.in (2026-11-30).
+ * TG GENCO's links page (tggenco.com) leads to its SAP app on erp.tggenco.com (2026-12-17): approving either covers the app.
+ */
+const COMPANION_HOSTS: Record<string, string[]> = {
+  'etender.powergrid.in': ['srm.powergrid.in'],
+  'srm.powergrid.in': ['etender.powergrid.in'],
+  'tggenco.com': ['erp.tggenco.com'],
+  'erp.tggenco.com': ['tggenco.com'],
+};
+
+/** A site's key plus its companions': approving either POWERGRID address approves the pair. */
+export function companionKeys(key: string | null): string[] {
+  return key ? [key, ...(COMPANION_HOSTS[key] ?? [])] : [];
+}
+
 /** The addresses an approved site may be opened under: as approved, plus https and http, with and without "www.". */
 function accessPatterns(origin: string): string[] {
   const key = siteKey(origin);
   if (!key) return [`${origin}/*`];
-  const hosts = /^[\d.]+$|^\[|^localhost$/i.test(key) ? [key] : [key, `www.${key}`];
+  const hosts = [key, ...(COMPANION_HOSTS[key] ?? [])]
+    .flatMap((h) => (/^[\d.]+$|^\[|^localhost$/i.test(h) ? [h] : [h, `www.${h}`]));
   return [...new Set([`${origin}/*`, ...hosts.flatMap((h) => [`https://${h}/*`, `http://${h}/*`])])];
 }
 
@@ -111,11 +129,24 @@ export const bridge = {
       .catch(() => undefined);
   },
 
-  /** Runs a site-profile step in the page's main frame (fills, row adds, tab switch, Next). */
-  async runActions(tabId: number, actions: PageAction[]): Promise<ActionResult[]> {
+  /**
+   * The frame of the tab whose address is on `host` (POWERGRID's SAP form inside the portal's frames),
+   * the top frame first. → null when no frame FillPilot may read is there.
+   */
+  async frameOf(tabId: number, host: string): Promise<number | null> {
+    await ensureAgent(tabId);
+    const results = await chrome.scripting.executeScript({ target: { tabId, allFrames: true }, func: () => location.hostname });
+    const hit = results
+      .filter((r) => typeof r.result === 'string' && siteKey(`https://${r.result}`) === host)
+      .sort((a, b) => a.frameId - b.frameId)[0];
+    return hit ? hit.frameId : null;
+  },
+
+  /** Runs a site-profile step in the page's main frame (fills, row adds, tab switch, Next) — or in `frameId`. */
+  async runActions(tabId: number, actions: PageAction[], frameId = 0): Promise<ActionResult[]> {
     await ensureAgent(tabId);
     const [result] = await chrome.scripting.executeScript({
-      target: { tabId, frameIds: [0] },
+      target: { tabId, frameIds: [frameId] },
       func: (list: PageAction[]) => globalThis.__pdfFormAssistant!.runActions(list),
       args: [actions],
     });
@@ -144,20 +175,30 @@ export const bridge = {
     return typeof result?.result === 'number' ? result.result : 0;
   },
 
-  async readIdentity(tabId: number): Promise<PageIdentity> {
+  async readIdentity(tabId: number, frameId = 0): Promise<PageIdentity> {
     await ensureAgent(tabId);
-    const [result] = await chrome.scripting.executeScript({ target: { tabId, frameIds: [0] }, func: () => globalThis.__pdfFormAssistant!.readIdentity() });
+    const [result] = await chrome.scripting.executeScript({ target: { tabId, frameIds: [frameId] }, func: () => globalThis.__pdfFormAssistant!.readIdentity() });
     return (result?.result as PageIdentity | undefined) ?? { ipNumber: null, patientName: null };
   },
 
+  /**
+   * The top frame's outline, with every inner frame FillPilot can read outlined under `inner` (a page built
+   * of frames — POWERGRID's SAP portal — keeps its form in one of them). A frame from an address that is not
+   * approved is skipped by Chrome; its address still shows in `frameAddresses`.
+   */
   async describePage(tabId: number, probes: string[] = []): Promise<PageOutline | null> {
     await ensureAgent(tabId);
-    const [result] = await chrome.scripting.executeScript({
-      target: { tabId, frameIds: [0] },
-      func: (list: string[]) => globalThis.__pdfFormAssistant!.describePage(list),
+    const results = await chrome.scripting.executeScript({
+      target: { tabId, allFrames: true },
+      func: (list: string[]) => globalThis.__pdfFormAssistant?.describePage(list) ?? null,
       args: [probes],
     });
-    return (result?.result as PageOutline | undefined) ?? null;
+    const top = results.find((r) => r.frameId === 0)?.result as PageOutline | null | undefined;
+    if (!top) return null;
+    const inner = results
+      .filter((r) => r.frameId !== 0 && r.result)
+      .map((r) => ({ frameId: r.frameId, outline: r.result as PageOutline }));
+    return inner.length ? { ...top, inner } : top;
   },
 
   async clear(tabId: number): Promise<void> {

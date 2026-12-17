@@ -3,7 +3,7 @@ import type { AllowedSite, DocumentDto, MatchResponse, User } from '../../../web
 import type { FieldDescriptor } from '../../../web/projects/shared/src/page-contract';
 import { confidenceSeverity, pct } from '../../../web/projects/shared/src/format';
 import { api, messageOf } from './api';
-import { ActiveTab, bridge, siteKey } from './page-bridge';
+import { ActiveTab, bridge, companionKeys, siteKey } from './page-bridge';
 import { ReviewRow, toRow } from './review-model';
 import { GuideOverlay } from './Guide';
 import {
@@ -22,6 +22,10 @@ import { BhelView } from './BhelView';
 import { isBhelPage } from './bhel-plan';
 import { NtpcView } from './NtpcView';
 import { isNtpcPage } from './ntpc-plan';
+import { PowergridView } from './PowergridView';
+import { isPowergridPage } from './powergrid-plan';
+import { TggencoView } from './TggencoView';
+import { isTggencoPage } from './tggenco-plan';
 import { SpdclView } from './SpdclView';
 import { TgnpdclPharmacyView } from './TgnpdclPharmacyView';
 import { TgTranscoView } from './TgTranscoView';
@@ -49,8 +53,8 @@ const TOOLS: { key: Tool; name: string; what: string; Icon: typeof SheetIcon }[]
   { key: 'tgtransco', name: 'TG Transco', what: 'Bill Excel in their own template', Icon: FileTextIcon },
 ];
 
-/** The bill sites (TGNPDCL, PM-JAY, Coal India, BHEL, NTPC): FillPilot works there in bill entry only, never the any-PDF mode. */
-const isBillSite = (url: URL | null) => Boolean(url && /(^|\.)(tgnpdcl\.com|provider\.nha\.gov\.in|cilbpa\.utiitsl\.com|bhel\.karexpert\.com|ntpc\.co\.in)$/i.test(url.hostname));
+/** The bill sites (TGNPDCL, PM-JAY, Coal India, BHEL, NTPC, POWERGRID, TG GENCO): FillPilot works there in bill entry only, never the any-PDF mode. */
+const isBillSite = (url: URL | null) => Boolean(url && /(^|\.)(tgnpdcl\.com|provider\.nha\.gov\.in|cilbpa\.utiitsl\.com|bhel\.karexpert\.com|ntpc\.co\.in|powergrid\.in|tggenco\.com)$/i.test(url.hostname));
 type RowFilter = 'all' | 'review' | 'matched' | 'unmatched';
 
 export function Main({ user, onLogout }: { user: User; onLogout: () => void }) {
@@ -153,9 +157,12 @@ export function Main({ user, onLogout }: { user: User; onLogout: () => void }) {
   }, [run, loadDocs, refreshTab]);
 
   // The same website with or without "www.", http or https, any port, is the approved site.
+  // A companion address counts too: POWERGRID's portal (etender) and its form (srm) are one site.
   const site = useMemo(() => {
     const key = siteKey(tab?.url);
-    return key ? sites.find((s) => siteKey(s.origin) === key) ?? null : null;
+    if (!key) return null;
+    const keys = companionKeys(key);
+    return sites.find((s) => siteKey(s.origin) === key) ?? sites.find((s) => keys.includes(siteKey(s.origin) ?? '')) ?? null;
   }, [tab, sites]);
   const siteState: SiteState = !tab ? 'no-tab' : !tab.url ? 'unknown' : site ? 'ready' : 'not-approved';
 
@@ -415,6 +422,10 @@ export function Main({ user, onLogout }: { user: User; onLogout: () => void }) {
         <BhelView tab={tab} onError={setError} />
       ) : siteState === 'ready' && tab && isNtpcPage(tab.url) && api.mode !== 'reader' ? (
         <NtpcView tab={tab} onError={setError} />
+      ) : siteState === 'ready' && tab && isPowergridPage(tab.url) && api.mode !== 'reader' ? (
+        <PowergridView tab={tab} onError={setError} />
+      ) : siteState === 'ready' && tab && isTggencoPage(tab.url) && api.mode !== 'reader' ? (
+        <TggencoView tab={tab} onError={setError} />
       ) : api.mode === 'reader' ? (
         <section className="section">
           <div className="card card-pad">
@@ -431,8 +442,8 @@ export function Main({ user, onLogout }: { user: User; onLogout: () => void }) {
             <div className="strong">{siteState === 'ready' ? 'Open the patient\'s bill on this site' : 'Open the website and enable it'}</div>
             <div className="muted small mt-sm">
               {siteState === 'ready'
-                ? 'FillPilot switches to bill entry on the bill page: TGNPDCL medical bill entry, the PM-JAY case, the Coal India claim, BHEL\'s Upload Bill screen, or NTPC\'s Patient Discharge screen.'
-                : 'Go to TGNPDCL, PM-JAY, Coal India, BHEL or NTPC and press Enable above for that site. On the bill page FillPilot switches to bill entry.'}
+                ? 'FillPilot switches to bill entry on the bill page: TGNPDCL medical bill entry, the PM-JAY case, the Coal India claim, BHEL\'s Upload Bill screen, NTPC\'s Patient Discharge screen, POWERGRID\'s Vendor Bill Tracking, or TG GENCO\'s Hospital CC Billing App.'
+                : 'Go to TGNPDCL, PM-JAY, Coal India, BHEL, NTPC, POWERGRID or TG GENCO and press Enable above for that site. On the bill page FillPilot switches to bill entry.'}
             </div>
           </div>
         </section>

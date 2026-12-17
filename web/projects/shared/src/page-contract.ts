@@ -87,7 +87,38 @@ export type PageAction =
    */
   | { type: 'addBhelRow'; serviceType: string; qty: number; amount: number; remarks: string; byRemarks?: boolean; label: string }
   /** BHEL Billing Summary: the site's Total Amount against the rows filled and the bill's net amount. */
-  | { type: 'checkBhelTotals'; rowsTotal: number; netAmount: number | null; notFilled: number; label: string };
+  | { type: 'checkBhelTotals'; rowsTotal: number; netAmount: number | null; notFilled: number; label: string }
+  /**
+   * POWERGRID's SAP Web Dynpro form: a box typed as a person types it, after SAP's last redraw, and
+   * looked at again after the one it sets off (SAP may rewrite or refuse the value).
+   */
+  | { type: 'setSapField'; field: string; value: string; label: string }
+  /**
+   * POWERGRID Bill details: one bill line — Document type (SAP's dropdown), Total Amount (Incl. Tax),
+   * Discount 0 and Paid by Employee 0 — in an empty line, else one from "Add line". A line of this type
+   * already there gets the amount only when it shows 0.
+   */
+  | { type: 'addSapRow'; documentType: string; amount: number; label: string }
+  /** POWERGRID Bill details: the site's Invoice Amount against the lines filled. */
+  | { type: 'checkSapTotal'; rowsTotal: number; label: string }
+  /**
+   * TG GENCO (SAP Fiori): brings up a screen — the Investigation page or the Room Rent / Pharmacy dialog,
+   * from its button on Hospital Billing Details — or, for 'main', checks that page shows with no dialog
+   * over it. A dialog another screen left open stops the fill: closing it (Save and Continue, Cancel) is the person's.
+   */
+  | { type: 'tgOpen'; screen: 'investigation' | 'room' | 'pharmacy' | 'main'; label: string }
+  /** TG GENCO: a box found by its caption or its grey hint text, in the open dialog or on the page; typed and left as a person does. */
+  | { type: 'tgField'; field: string; value: string; scope: 'dialog' | 'page'; label: string }
+  /**
+   * TG GENCO Investigation: one row — Tariff Type CGHS, Bill No., Qty, OCode — into an empty row, else one
+   * from "Add Row"; then waits for the site to look the code up (Injury Description, Hosp Bill Amount).
+   * A row with this OCode already there is not added twice.
+   */
+  | { type: 'tgInvestigationRow'; code: string; qty: number; billNo: string | null; /** The bill's amount, compared with the site's price. */ billAmount: number | null; label: string }
+  /** TG GENCO Room Rent: a row — Room Type, No. of Days, Room Rent (the row's total, days × rate) — in the first unused row. */
+  | { type: 'tgRoomRow'; roomType: string; days: number; rent: number; label: string }
+  /** TG GENCO Room Rent: the dialog's Total No. of Days and Total Room Rent against the bill's. */
+  | { type: 'tgCheckRoomTotal'; days: number; total: number; label: string };
 
 /**
  * Where a step's work is on the page, found again by its labels and codes when
@@ -106,7 +137,9 @@ export type PageSpot =
   /** A whole table, by its column headings (the TGNPDCL pharmacy table). */
   | { kind: 'table'; headers: string[] }
   /** A row of the BHEL Bill Details table, by its Service Type (and its Remarks, where one type has several rows). */
-  | { kind: 'bhelRow'; serviceType: string; remarks?: string };
+  | { kind: 'bhelRow'; serviceType: string; remarks?: string }
+  /** A row of TG GENCO's Investigation Line Items, by its OCode; or of its Room Rent dialog, by its Room Type. */
+  | { kind: 'tgRow'; code?: string; roomType?: string };
 
 export interface ActionResult {
   index: number;
@@ -131,6 +164,8 @@ export interface PageIdentity {
   patientName: string | null;
   /** The hospital's user id the site shows: "Logged in as … (HITECH CITY)(0610), …" → "0610" (NTPC Sanjeevani's Discharge by). */
   loginId?: string | null;
+  /** The age printed after "Patient Age" (POWERGRID's Bill details, which show no IP number). */
+  patientAge?: string | null;
 }
 
 /** The page's structure without any field values — for diagnosing a site profile. */
@@ -153,7 +188,14 @@ export interface PageOutline {
   /** File boxes, hidden ones too, and the captions beside them — which one an "Upload Excel" button opens. */
   fileBoxes?: { accept: string; id: string; name: string; multiple: boolean; hidden: boolean; attrs: string; path: string; near: string }[];
   frames: number;
+  /** Each frame's address (no query string) — a frame from another address needs that address approved too. */
+  frameAddresses?: string[];
   shadowHosts: number;
+  /**
+   * The frames inside the page that FillPilot can read, each outlined the same way (POWERGRID's SAP portal,
+   * 2026-11-30: its Bill details sit in an inner frame). Only on the top frame's outline.
+   */
+  inner?: { frameId: number; outline: PageOutline }[];
 }
 
 /**
