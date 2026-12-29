@@ -425,7 +425,7 @@ export function Main({ user, onLogout }: { user: User; onLogout: () => void }) {
       ) : siteState === 'ready' && tab && isPowergridPage(tab.url) && api.mode !== 'reader' ? (
         <PowergridView tab={tab} onError={setError} />
       ) : siteState === 'ready' && tab && isTggencoPage(tab.url) && api.mode !== 'reader' ? (
-        <TggencoView tab={tab} onError={setError} />
+        <TggencoView tab={tab} unit={user.unit ?? null} onError={setError} />
       ) : api.mode === 'reader' ? (
         <section className="section">
           <div className="card card-pad">

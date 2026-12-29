@@ -303,9 +303,12 @@ export interface PowergridClaim {
   checks: ClaimCheck[];
 }
 
-/** One row of TG GENCO's Investigation screen (backend/src/claims/tggenco.js): a CGHS code and its quantity. */
+/** Tariff Type on TG GENCO's Investigation screen, by hospital unit: CGHS at Hitech City, EHS at the other three. */
+export type TggencoTariff = 'CGHS' | 'EHS';
+
+/** One row of TG GENCO's Investigation screen (backend/src/claims/tggenco.js): a code and its quantity. */
 export interface TggencoInvestigation {
-  /** The CGHS code for OCode (CN002 for doctor visits); null when the bill has none. */
+  /** The code for OCode (under CGHS, CN002 for doctor visits); null when the bill has none. */
   code: string | null;
   qty: number;
   description: string;
@@ -314,7 +317,7 @@ export interface TggencoInvestigation {
   /** How many lines of the bill went into this row. */
   lines: number;
   review: boolean;
-  /** No CGHS code to enter: left for the person. */
+  /** No code of the claim's Tariff Type to enter: left for the person. */
   manual: boolean;
   notes: string[];
 }
@@ -346,6 +349,8 @@ export interface TggencoClaim {
   /** dd/mm/yyyy, as the site's date boxes show it: D.O.D for both. */
   dischargeDate: string | null;
   billDate: string | null;
+  /** The Tariff Type the rows are for, as the panel asked. */
+  tariffType: TggencoTariff;
   investigations: TggencoInvestigation[];
   rooms: TggencoRoom[];
   /** Hospital Amount for the Pharmacy dialog: the summary's PHARMACY total (else the final bill's). */

@@ -2346,12 +2346,16 @@ const showsOption = (select: HTMLElement, option: string) => {
   return shown === want || shown.startsWith(`${want} `);
 };
 
-/** The open list's option with exactly this text — never the text shown in a dropdown's own box. */
+/** The open list's options — never the text shown in a dropdown's own box. */
+const tgOptions = (owner: Element): HTMLElement[] =>
+  Array.from(document.querySelectorAll<HTMLElement>('[role="option"], li'))
+    .filter((el) => isVisible(el) && !owner.contains(el))
+    .filter((el) => el.closest('[role="listbox"], [class*="SelectList" i], [class*="Popover" i], [class*="Picker" i]') || el.getAttribute('role') === 'option');
+
+/** The open list's option with exactly this text. */
 function tgOption(option: string, owner: Element): HTMLElement | null {
   const want = new RegExp(`^\\s*${escapeRx(option)}\\s*$`, 'i');
-  return Array.from(document.querySelectorAll<HTMLElement>('[role="option"], li'))
-    .filter((el) => isVisible(el) && !owner.contains(el) && want.test(shownText(el)))
-    .find((el) => el.closest('[role="listbox"], [class*="SelectList" i], [class*="Popover" i], [class*="Picker" i]') || el.getAttribute('role') === 'option') ?? null;
+  return tgOptions(owner).find((el) => want.test(shownText(el))) ?? null;
 }
 
 /** Opens SAP's dropdown and picks the option, as a person clicks it; F4 (SAP's "open the list") when a click does not open it. */
@@ -2374,14 +2378,19 @@ async function tgChoose(select: HTMLElement, option: string, what: string): Prom
     item = await waitFor(() => tgOption(option, select), 2000);
   }
   if (!item) {
+    const offered = [...new Set(tgOptions(select).map((el) => shownText(el)).filter(Boolean))].slice(0, 12);
     escapeKey(select);
-    throw new Error(`the ${what} list did not open, or it has no "${option}" — choose it yourself`);
+    throw new Error(offered.length
+      ? `the ${what} list has no "${option}" (it offers ${offered.join(', ')}) — choose it yourself`
+      : `the ${what} list did not open — choose "${option}" yourself`);
   }
   item.scrollIntoView({ block: 'nearest' });
   tgPress(item);
   await settle(300, 4000);
-  if (!showsOption(select, option)) {
-    throw new Error(`"${option}" was picked in ${what}, but it shows "${tgChosen(select)}" — choose it yourself`);
+  // SAP may have drawn the dropdown anew, under the same id.
+  const now = () => (select.isConnected || !select.id ? select : document.getElementById(select.id) ?? select);
+  if (!(await waitFor(() => showsOption(now(), option), 2000))) {
+    throw new Error(`"${option}" was picked in ${what}, but it shows "${tgChosen(now())}" — choose it yourself`);
   }
 }
 
@@ -2461,7 +2470,7 @@ function tgAmount(el: HTMLElement | null): number | null {
   return t && Number.isFinite(n) ? n : null;
 }
 
-/** One Investigation row: Tariff Type CGHS, Bill No., Qty, then OCode — after which the site looks the code up. */
+/** One Investigation row: Tariff Type, Bill No., Qty, then OCode — after which the site looks the code up in that tariff. */
 async function tgInvestigationRow(a: Extract<PageAction, { type: 'tgInvestigationRow' }>): Promise<{ message: string; warn: boolean; skipped?: boolean }> {
   await settle(300, 4000);
   tgScope('page');
@@ -2470,7 +2479,13 @@ async function tgInvestigationRow(a: Extract<PageAction, { type: 'tgInvestigatio
   const code = a.code.toUpperCase();
 
   const there = tgInvLines(cols).find((l) => norm(l.code.value).toUpperCase() === code);
+  const otherType = (l: TgInvLine) => Boolean(l.type && isTgSelect(l.type) && !showsOption(l.type, a.tariffType));
   if (there) {
+    // The same code under another Tariff Type is another item at another price: the person settles it.
+    if (otherType(there)) {
+      flash(there.code, OUTLINE.failed, 2500);
+      return { message: `${code} is there already under Tariff Type "${tgChosen(there.type!)}", not ${a.tariffType} — correct that row yourself`, warn: true, skipped: true };
+    }
     const qty = amountIn(there.qty);
     if (qty === a.qty) return { message: `${code} × ${a.qty} is there already — not added again`, warn: false, skipped: true };
     // The row of this code with another Qty (an earlier fill, or typed by hand): its Qty set to the bill's — the site prices it again.
@@ -2510,15 +2525,24 @@ async function tgInvestigationRow(a: Extract<PageAction, { type: 'tgInvestigatio
     added = true;
   }
   // The row's boxes, found again after each change: SAP may draw the row anew.
-  const again = () => tgInvLines().find((l) => l.code === line!.code) ?? tgInvLines().find((l) => norm(l.code.value).toUpperCase() === code) ?? line!;
+  const at = tgInvLines().findIndex((l) => l.code === line!.code);
+  const again = () => {
+    const now = tgInvLines();
+    return now.find((l) => l.code === line!.code) ?? now.find((l) => norm(l.code.value).toUpperCase() === code)
+      ?? now.find((l, i) => i === at && empty(l)) ?? line!;
+  };
   const problems: string[] = [];
 
-  if (line.type && isTgSelect(line.type) && !showsOption(line.type, 'CGHS')) {
+  // The code is looked up in the row's tariff, so without the right one nothing more is typed: the same code may be another item there.
+  if (line.type && otherType(line)) {
     try {
-      await tgChoose(line.type, 'CGHS', 'Tariff Type');
+      await tgChoose(line.type, a.tariffType, 'Tariff Type');
     } catch (err) {
-      problems.push(err instanceof Error ? err.message : String(err));
+      throw new StepStopped(`${code} was not entered: ${err instanceof Error ? err.message : String(err)}`);
     }
+  } else if (a.tariffType !== 'CGHS' && !(line.type && isTgSelect(line.type))) {
+    // The site starts its rows on CGHS.
+    throw new StepStopped(`${code} was not entered: the Tariff Type list was not found in the row, so ${a.tariffType} could not be chosen (the page layout has been saved for the developer)`);
   }
   if (a.billNo) {
     const box = again().bill;
@@ -2564,6 +2588,7 @@ async function tgInvestigationRow(a: Extract<PageAction, { type: 'tgInvestigatio
     const said = problemsShown();
     throw new Error(`${code} was typed, but the site did not name or price it${said ? ` — it says: ${said}` : ''}; check the code on the site (OCode's search button)`);
   }
+  if (otherType(now)) problems.push(`Tariff Type shows "${tgChosen(now.type!)}", not ${a.tariffType}`);
   const amount = tgAmount(now.amount);
   const name = cellText(now.desc).slice(0, 60);
   // The site prices the code itself; a price far from the bill's usually means another unit (oxygen: hours, not days).

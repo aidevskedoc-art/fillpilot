@@ -9,7 +9,7 @@
 //           activity log (activity-log.ts) live in the extension itself.
 import type {
   AllowedSite, BhelClaim, CilClaim, DocumentDto, FormatResponse, LoginResponse, MatchResponse, NtpcClaim, PmjayClaim, PowergridClaim, SpdclSheet, SpdclTariff, TgnpdclClaim, TgnpdclPharmacySheet,
-  TgTranscoSheet, TgTranscoTariff, TggencoClaim, UploadResponse, User,
+  TgTranscoSheet, TgTranscoTariff, TggencoClaim, TggencoTariff, UploadResponse, User,
 } from '../../../web/projects/shared/src/api-types';
 import type { FieldDescriptor, PageInfo } from '../../../web/projects/shared/src/page-contract';
 import { activityLog } from './activity-log';
@@ -284,11 +284,21 @@ class PanelApi {
     return this.call<PowergridClaim>('POST', '/api/claims/powergrid', form);
   }
 
-  /** The final and summary bills, read for TG GENCO's Hospital CC Billing App: Investigation, Room Rent, Pharmacy, dates. Nothing is kept on the server. */
-  readTggencoBills(files: File[]): Promise<TggencoClaim> {
+  /**
+   * The final and summary bills, read for TG GENCO's Hospital CC Billing App: Investigation (for the unit's
+   * Tariff Type), Room Rent, Pharmacy, dates. Nothing is kept on the server.
+   */
+  async readTggencoBills(files: File[], tariffType: TggencoTariff): Promise<TggencoClaim> {
     const form = new FormData();
+    // Fields before the files, so the server has them when the files arrive.
+    form.append('tariffType', tariffType);
     files.forEach((f) => form.append('files', f, f.name));
-    return this.call<TggencoClaim>('POST', '/api/claims/tggenco', form);
+    const claim = await this.call<Omit<TggencoClaim, 'tariffType'> & { tariffType?: TggencoTariff }>('POST', '/api/claims/tggenco', form);
+    // A server from before 2026-12-29 reads every bill for CGHS and does not say so: its rows must not go in as EHS.
+    if ((claim.tariffType ?? 'CGHS') !== tariffType) {
+      throw new ApiError(`The FillPilot server is older than this extension and reads TG GENCO bills for CGHS only, not ${tariffType}. Ask for the server to be updated.`, 0);
+    }
+    return { ...claim, tariffType };
   }
 
   /**

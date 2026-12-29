@@ -110,11 +110,11 @@ export type PageAction =
   /** TG GENCO: a box found by its caption or its grey hint text, in the open dialog or on the page; typed and left as a person does. */
   | { type: 'tgField'; field: string; value: string; scope: 'dialog' | 'page'; label: string }
   /**
-   * TG GENCO Investigation: one row — Tariff Type CGHS, Bill No., Qty, OCode — into an empty row, else one
+   * TG GENCO Investigation: one row — Tariff Type (CGHS or EHS), Bill No., Qty, OCode — into an empty row, else one
    * from "Add Row"; then waits for the site to look the code up (Injury Description, Hosp Bill Amount).
    * A row with this OCode already there is not added twice.
    */
-  | { type: 'tgInvestigationRow'; code: string; qty: number; billNo: string | null; /** The bill's amount, compared with the site's price. */ billAmount: number | null; label: string }
+  | { type: 'tgInvestigationRow'; tariffType: string; code: string; qty: number; billNo: string | null; /** The bill's amount, compared with the site's price. */ billAmount: number | null; label: string }
   /** TG GENCO Room Rent: a row — Room Type, No. of Days, Room Rent (the row's total, days × rate) — in the first unused row. */
   | { type: 'tgRoomRow'; roomType: string; days: number; rent: number; label: string }
   /** TG GENCO Room Rent: the dialog's Total No. of Days and Total Room Rent against the bill's. */

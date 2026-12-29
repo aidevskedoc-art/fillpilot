@@ -2,7 +2,7 @@
 // The bills are read by the real parsers from lines laid out as IP 137373's (2026-12-17), without the patient's name.
 const { check, checkTrue, done } = require('./lib/check');
 const { parseFinalBill, parseSummaryBill } = require('../src/extraction/formats/yashoda');
-const { buildTggencoClaim, siteDate, roomTypeOf } = require('../src/claims/tggenco');
+const { buildTggencoClaim, siteDate, roomTypeOf, TARIFF_TYPES } = require('../src/claims/tggenco');
 
 const L = (y, ...segs) => ({ y, h: 8, text: segs.map((s) => s[1]).join(' | '), segments: segs.map(([x0, text]) => ({ x0, x1: x0 + 50, text })) });
 
@@ -95,6 +95,53 @@ checkTrue('warnings: another company, the room type, the lines without a CGHS co
   /not TG GENCO/, /fits none of the site's room types/, /no CGHS code to enter/, /ICU CHARGES 5000: ICU/,
 ].every((r) => oddClaim.checks.some((c) => c.level === 'warning' && r.test(c.message))));
 check('no pharmacy on the bill: none to enter', oddClaim.pharmacy, null);
+
+// Tariff Type by hospital unit (the client, 2026-12-29): CGHS at Hitech City, EHS at the other three. The panel says which.
+check('Tariff Type: CGHS unless asked for EHS', [claim.tariffType, buildTggencoClaim({ final, summary, tariffType: 'EHS' }).tariffType, TARIFF_TYPES], ['CGHS', 'EHS', ['CGHS', 'EHS']]);
+const ehsFinal = finalLines([
+  L(780, [10, '1. ROOM RENT']),
+  L(775, [50, 'ROOM RENT'], [300, '2 Day(s) X 3,000.00'], [510, '6,000.00']),
+  L(770, [370, 'Sub Total...'], [510, '6,000.00']),
+  L(765, [10, '2. LABORATORY']),
+  L(760, [50, 'CRP'], [420, '82A/NIMS'], [510, '750.00']),
+  L(757, [50, 'CRP'], [420, '82A/NIMS'], [510, '750.00']),
+  L(754, [50, 'ECG'], [420, '41A/NIMS'], [510, '200.00']),
+  L(751, [50, 'ECG AT BEDSIDE'], [420, '41A/COMM'], [510, '300.00']),
+  L(748, [50, 'BLOOD CULTURE'], [420, 'MG038'], [510, '900.00']),
+  L(745, [50, 'SPECIAL TEST'], [510, '700.00']),
+  L(742, [370, 'Sub Total...'], [510, '3,600.00']),
+  L(739, [10, '3. OXYGEN']),
+  L(736, [50, 'OXYGEN'], [300, '2 Day(s) X 3,240.00'], [420, '2225/COMM'], [510, '6,480.00']),
+  L(733, [370, 'Sub Total...'], [510, '6,480.00']),
+  L(730, [10, '4. SURGERY CHARGES']),
+  L(727, [50, 'LAPAROSCOPIC CHOLECYSTECTOMY'], [420, '51.22.6'], [510, '83,500.00']),
+  L(724, [370, 'Sub Total...'], [510, '83,500.00']),
+  L(721, [10, '5. DOCTOR FEES']),
+  L(718, [50, 'DR. TEST DOCTOR'], [300, '2 Visit(s) X 350.00'], [510, '700.00']),
+  L(715, [370, 'Sub Total...'], [510, '700.00']),
+  L(712, [370, 'Grand Total...'], [510, '100,280.00']),
+]);
+const ehsSummary = summaryOf('TELANGANA POWER GENERATION CORPORATION', [
+  ['ROOM RENT', '6,000.00'], ['LABORATORY', '3,600.00'], ['OXYGEN', '6,480.00'], ['SURGERY CHARGES', '83,500.00'], ['DOCTOR FEES', '700.00'],
+], '100,280.00');
+const ehsClaim = buildTggencoClaim({ final: ehsFinal, summary: ehsSummary, tariffType: 'EHS' });
+check('EHS: NIMS, COMM and dotted codes entered as printed, oxygen by the hour; a code from two lists, a CGHS code, no code and doctor visits left for the person',
+  ehsClaim.investigations.map((r) => [r.code, r.qty, r.billAmount, r.manual]), [
+    ['82A', 2, 1500, false],
+    ['41A', 1, 200, true],
+    ['41A', 1, 300, true],
+    ['MG038', 1, 900, true],
+    [null, 1, 700, true],
+    ['2225', 48, 6480, false],
+    ['51.22.6', 1, 83500, false],
+    [null, 2, 700, true],
+  ]);
+checkTrue('EHS: what is left is said as EHS, and doctor visits are never entered as CN002', ehsClaim.checks.some((c) => /5 line\(s\) have no EHS code to enter/.test(c.message))
+  && !ehsClaim.investigations.some((r) => r.code === 'CN002')
+  && ehsClaim.investigations.at(-1).notes.some((n) => /EHS code for doctor visits has not been given/.test(n)));
+check('EHS: rooms as before; left = what the person enters', [ehsClaim.rooms.map((r) => [r.roomType, r.days]), ehsClaim.totals.left], [[['Semi-Private Ward', 2]], 2800]);
+check('the same bill for CGHS: only its CGHS code and the doctor visits', buildTggencoClaim({ final: ehsFinal, summary: ehsSummary }).investigations.filter((r) => !r.manual).map((r) => [r.code, r.qty]),
+  [['MG038', 1], ['CN002', 2]]);
 
 const noSummary = buildTggencoClaim({ final });
 check('no summary: no invoice or dates; pharmacy from the final bill', [noSummary.invoiceNo, noSummary.dischargeDate, noSummary.pharmacy],

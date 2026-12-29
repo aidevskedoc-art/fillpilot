@@ -2,23 +2,28 @@
 // erp.tggenco.com, #MEDHOSPBILL-manage). Pure: the route loads the documents. Asked 2026-12-17,
 // "same as our project flow"; the client's answers the same day:
 //
-//   Investigation   one row per CGHS code: Tariff Type CGHS (always), Bill No. = the summary's
-//                   invoice number, Qty, OCode. The site looks the code up and works out Hosp Bill
-//                   Amount itself. Doctor fees go here too, as CN002 with the visits as Qty (the
-//                   bill prints no code for them).
+//   Investigation   one row per code: Tariff Type, Bill No. = the summary's invoice number, Qty,
+//                   OCode. The site looks the code up and works out Hosp Bill Amount itself.
+//                   Tariff Type goes by the hospital unit (the client, 2026-12-29): CGHS at Hitech
+//                   City; EHS at Somajiguda, Secunderabad and Malakpet. The panel says which.
+//                   Doctor fees go here too: under CGHS as CN002 with the visits as Qty (the bill
+//                   prints no code for them); under EHS the client has given no code yet, so
+//                   they are left for the person.
 //   Room Rent       a row per room type, from the bill's rate a day: 1,500 General Ward, 3,000
 //                   Semi-Private Ward, 4,500 Private Ward; No. of Days; Bill Number = invoice number.
 //   Pharmacy        Bill Number = invoice number; Hospital Amount = the summary's PHARMACY total.
 //   Main page       Discharge Date and Bill Date = D.O.D (dd/mm/yyyy, as the site shows dates).
 //
 // The site's totals (Total Hospital Amt, Total Bill Amount) and Patient Paid are the site's own.
-// Lines the site has no place for yet (ICU, implants, lines without a CGHS code) are listed for the
-// person. Nothing is saved or submitted: Save All, Save and Continue, Save As Draft and Submit are
+// Lines the site has no place for yet (ICU, implants, lines without a code of the unit's Tariff Type)
+// are listed for the person. Nothing is saved or submitted: Save All, Save and Continue, Save As Draft and Submit are
 // the person's.
 
 const { normLabel } = require('../text/labels');
 const { addSummaryIssues } = require('./summary-issues');
-const { joinRepeatedLines, mergeByCode, daysBetween, CGHS_CODE, ROOM, ICU, DOCTOR, PHARMACY, IMPLANT } = require('./tgnpdcl');
+const {
+  joinRepeatedLines, mergeByCode, daysBetween, isTariffCode, CGHS_CODE, EHS_CODE, SURGERY, ROOM, ICU, DOCTOR, PHARMACY, IMPLANT,
+} = require('./tgnpdcl');
 
 const round2 = (n) => Math.round(n * 100) / 100;
 const sum = (list) => round2(list.reduce((s, n) => s + (n || 0), 0));
@@ -31,14 +36,27 @@ const ROOM_TYPES = [
   { rate: 4500, roomType: 'Private Ward' },
 ];
 
-/** Doctor visits: the bill prints no code; TG GENCO staff enter CN002 (the client, 2026-12-17). */
+/** The Tariff Types FillPilot enters on Investigation; CGHS unless the panel asks for another. */
+const TARIFF_TYPES = ['CGHS', 'EHS'];
+
+/** Doctor visits: the bill prints no code; TG GENCO staff enter CN002 — a CGHS code (the client, 2026-12-17). */
 const CONSULTATION_CODE = 'CN002';
 
 /**
  * Codes the site prices by the hour while the bill counts days: CC002 "Compressed Air / Piped Oxygen per hour",
  * ₹100 an hour on the site, "2 Day(s) X 2,400.00" on the bill (first live run, IP 137373, 2026-12-17). Qty = hours.
+ * Oxygen of the COMM list, 2225, is an hourly rate as well (₹135; see tgnpdcl.js). Key: code|list.
  */
-const HOURLY = new Set(['CC002']);
+const HOURLY = new Set(['CC002|CGHS', '2225|COMM']);
+
+/**
+ * The code is one to enter under this Tariff Type. CGHS: a CGHS code without another list's mark. EHS: any
+ * other clean code — the bills' NIMS and COMM codes are EHS lists (Ax-V and Ax-VI, confirmed with the hospital
+ * for TGNPDCL), and so are the dotted procedure codes and the surgery charges' codes.
+ */
+const fitsTariff = (code, mark, tariffType) => (tariffType === 'CGHS'
+  ? CGHS_CODE.test(code) && !mark
+  : isTariffCode(code) && (Boolean(mark) || !CGHS_CODE.test(code)));
 
 /** The bill is made out to TG GENCO ("TELANGANA POWER GENERATION CORPORATION LIMITED"). */
 const TGGENCO_COMPANY = /TELANGANA\s*POWER\s*GENERATION|\bT[GS]\s*-?\s*GENCO\b/i;
@@ -54,9 +72,10 @@ const roomTypeOf = (rate) => ROOM_TYPES.find((t) => same(t.rate, rate))?.roomTyp
 
 /**
  * final: structured yashoda-final-bill (required). summary: yashoda-summary-bill (the invoice number,
- * D.O.D and the pharmacy total are on it). → see TggencoClaim in web/projects/shared/src/api-types.ts.
+ * D.O.D and the pharmacy total are on it). tariffType: the unit's, one of TARIFF_TYPES.
+ * → see TggencoClaim in web/projects/shared/src/api-types.ts.
  */
-function buildTggencoClaim({ final, summary }) {
+function buildTggencoClaim({ final, summary, tariffType = 'CGHS' }) {
   const checks = [];
   // at: { doc: 'final' | 'summary', page } — where on the bill; the panel opens the PDF there.
   const add = (level, message, at) => checks.push({ level, message, ...(at ? { at } : {}) });
@@ -100,6 +119,22 @@ function buildTggencoClaim({ final, summary }) {
           // A visit count the bill prints ("4 Visit(s) X 350.00"); a line without one is one visit.
           const visits = item.qty || 1;
           const name = String(item.description || '').replace(/^DR\.?\s*/i, '').trim();
+          const said = `Doctor visits${name ? ` — ${name}` : ''}: ${visits} visit(s)`;
+          if (tariffType !== 'CGHS') {
+            const known = Boolean(item.code) && fitsTariff(item.code, item.tariff, tariffType);
+            rows.push({
+              code: item.code ?? null,
+              tariff: known ? item.tariff ?? null : null,
+              description: item.description,
+              qty: visits,
+              amountClaimed: item.amount,
+              lines: 1,
+              review: !known,
+              manual: !known,
+              notes: [known ? said : `${said} — the ${tariffType} code for doctor visits has not been given; enter them yourself`],
+            });
+            continue;
+          }
           rows.push({
             code: item.code && CGHS_CODE.test(item.code) ? item.code : CONSULTATION_CODE,
             tariff: 'CGHS',
@@ -109,7 +144,7 @@ function buildTggencoClaim({ final, summary }) {
             lines: 1,
             review: false,
             manual: false,
-            notes: [`Doctor visits${name ? ` — ${name}` : ''}: ${visits} visit(s)${item.code ? '' : `, entered as ${CONSULTATION_CODE} (no code on the bill)`}`],
+            notes: [`${said}${item.code ? '' : `, entered as ${CONSULTATION_CODE} (no code on the bill)`}`],
           });
           continue;
         }
@@ -148,11 +183,14 @@ function buildTggencoClaim({ final, summary }) {
           continue;
         }
 
-        // Everything else: a CGHS code on the Investigation screen.
+        // Everything else: a code of the unit's Tariff Type on the Investigation screen.
         const code = item.code;
+        const fits = Boolean(code) && fitsTariff(code, item.tariff, tariffType);
+        // The list the code is from: its mark on the bill, else as its shape or its section tells (as on TGNPDCL).
+        const ofEhs = EHS_CODE.test(code || '') || SURGERY.test(label);
         const row = {
           code,
-          tariff: code && CGHS_CODE.test(code) && !item.tariff ? 'CGHS' : null,
+          tariff: !fits ? null : tariffType === 'CGHS' ? 'CGHS' : item.tariff ?? (ofEhs ? 'EHS' : null),
           description: item.description,
           qty: item.qty || 1,
           amountClaimed: item.amount,
@@ -170,15 +208,15 @@ function buildTggencoClaim({ final, summary }) {
           row.notes.push(`${code} on the bill is one line for ${(item.codeParts?.map((p) => p.code) ?? code.split('+')).join(' and ')} — enter them yourself`);
         } else if (item.ownCode) {
           row.manual = true;
-          row.notes.push(`${code} is the hospital's own code — no CGHS code to enter; enter it as the client says`);
-        } else if (!CGHS_CODE.test(code) || item.tariff) {
-          // A code the bill marks NIMS or COMM is from another tariff list, even when it looks like a CGHS code.
+          row.notes.push(`${code} is the hospital's own code — no ${tariffType} code to enter; enter it as the client says`);
+        } else if (!fits) {
+          // Under CGHS, a code the bill marks NIMS or COMM is from another tariff list, even when it looks like a CGHS code.
           row.manual = true;
           row.notes.push(item.tariff || /^[A-Z]{2}\d{3}$/.test(code)
-            ? `${code}${item.tariff ? `/${item.tariff}` : ''} is not a CGHS code — TG GENCO takes CGHS codes; enter it yourself`
+            ? `${code}${item.tariff ? `/${item.tariff}` : ''} is not ${tariffType === 'EHS' ? 'an EHS' : 'a CGHS'} code — this unit enters ${tariffType} codes; enter it yourself`
             : `"${item.codeRaw ?? code}" is not a tariff code — enter manually`);
         }
-        if (!row.manual && HOURLY.has(code)) {
+        if (!row.manual && HOURLY.has(`${code}|${row.tariff}`)) {
           if (/^day/i.test(item.unit || '')) {
             row.qty = round2(item.qty * 24);
             row.notes.push(`${item.qty} day(s) on the bill = ${row.qty} hour(s): the site prices ${code} by the hour`);
@@ -198,7 +236,16 @@ function buildTggencoClaim({ final, summary }) {
 
   // A line whose code the scan spoilt joins the same item's other lines; then one site row per code.
   joinRepeatedLines(rows);
-  const investigations = mergeByCode(rows).map((r) => ({
+  const merged = mergeByCode(rows);
+  // The site's row has the OCode alone: a code on the bill from two lists (82A/NIMS and 82A/COMM) is two items there.
+  const lists = new Map();
+  for (const r of merged) if (r.code && !r.manual) lists.set(r.code, [...(lists.get(r.code) || []), r.tariff || 'no mark']);
+  for (const r of merged) {
+    if (r.manual || (lists.get(r.code)?.length || 0) < 2) continue;
+    r.manual = true;
+    r.notes.push(`${r.code} is on the bill from more than one list (${lists.get(r.code).join(', ')}) — enter these rows yourself`);
+  }
+  const investigations = merged.map((r) => ({
     code: r.code ?? null,
     qty: r.qty,
     description: r.description,
@@ -211,7 +258,7 @@ function buildTggencoClaim({ final, summary }) {
   const toEnter = investigations.filter((r) => !r.manual);
   const yours = investigations.filter((r) => r.manual);
   if (yours.length) {
-    add('warning', `${yours.length} line(s) have no CGHS code to enter — Investigation rows left for you: ${yours.map((r) => `${r.description} (${r.code ?? 'no code'})`).join('; ')}`);
+    add('warning', `${yours.length} line(s) have no ${tariffType} code to enter — Investigation rows left for you: ${yours.map((r) => `${r.description} (${r.code ?? 'no code'})`).join('; ')}`);
   }
   for (const r of toEnter.filter((x) => !Number.isInteger(x.qty))) {
     add('warning', `${r.code}: quantity ${r.qty} on the bill is not a whole number — check what the site takes`);
@@ -250,6 +297,7 @@ function buildTggencoClaim({ final, summary }) {
     invoiceNo,
     dischargeDate,
     billDate: dischargeDate,
+    tariffType,
     investigations,
     rooms,
     pharmacy,
@@ -267,4 +315,4 @@ function buildTggencoClaim({ final, summary }) {
   };
 }
 
-module.exports = { buildTggencoClaim, siteDate, roomTypeOf, ROOM_TYPES, CONSULTATION_CODE };
+module.exports = { buildTggencoClaim, siteDate, roomTypeOf, TARIFF_TYPES, ROOM_TYPES, CONSULTATION_CODE };

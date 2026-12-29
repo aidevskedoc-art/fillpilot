@@ -16,7 +16,7 @@ const { buildCilClaim } = require('../claims/cil');
 const { buildBhelClaim } = require('../claims/bhel');
 const { buildNtpcClaim } = require('../claims/ntpc');
 const { buildPowergridClaim } = require('../claims/powergrid');
-const { buildTggencoClaim } = require('../claims/tggenco');
+const tggenco = require('../claims/tggenco');
 const { readFirstSheet, XlsxError } = require('../claims/xlsx');
 const spdcl = require('../claims/spdcl');
 const { writeSpdclWorkbook } = require('../claims/spdcl-workbook');
@@ -284,11 +284,14 @@ router.post('/powergrid', upload.array('files', MAX_FILES), route(async (req, re
 }));
 
 // POST /api/claims/tggenco — the final bill and the summary bill → TG GENCO's Hospital CC Billing App:
-// Investigation rows (CGHS code + Qty), Room Rent rows, the Pharmacy amount, and Discharge and Bill Date.
+// Investigation rows (code + Qty), Room Rent rows, the Pharmacy amount, and Discharge and Bill Date.
+// Optional field tariffType: the unit's Tariff Type, CGHS (Hitech City, the default) or EHS (the other units).
 router.post('/tggenco', upload.array('files', MAX_FILES), route(async (req, res) => {
+  const tariffType = String(req.body?.tariffType || 'CGHS');
+  if (!tggenco.TARIFF_TYPES.includes(tariffType)) return res.status(400).json({ error: `Tariff type must be one of ${tggenco.TARIFF_TYPES.join(', ')}` });
   const bills = await readBills(req, res, 'the Investigation rows are');
   if (!bills) return;
-  const claim = buildTggencoClaim({ final: bills.final, summary: bills.summary });
+  const claim = tggenco.buildTggencoClaim({ final: bills.final, summary: bills.summary, tariffType });
   await logRead(req, bills.read, 'tggenco');
   res.json({ documents: bills.documents, ...claim });
 }));

@@ -59,6 +59,8 @@ const CGHS_CODE = /^(AG|BC|BP|BT|BY|CA|CC|CI|CN|CP|CT|CV|DI|DP|EI|EP|GI|GP|GS|HC
  * A code the bill marks itself (NIMS, COMM) or a CGHS code keeps its own list.
  */
 const EHS_CODE = /^\d{1,3}(\.\d{1,3}){2,3}$/;
+/** One clean tariff code, as a site's list can be searched for it: 82A, 2225, R171, MG038, S5.1.17, 51.22.6. */
+const isTariffCode = (code) => Boolean(code) && (/^[A-Z]{0,3}\d+[A-Z]?$|^[A-Z]\d+(\.\d+)+$/.test(code) || EHS_CODE.test(code));
 const SURGERY = /\bSURGERY\b|\bSURGICAL\b/i;
 
 function nameKey(name) {
@@ -365,7 +367,7 @@ function buildTgnpdclClaim({ final, summary, pharmacy: pharmacyBill }) {
         // No code printed, but the client gave one for this item (oxygen → 2225/COMM).
         const given = item.code ? null : CODES_WHEN_MISSING.find((c) => c.test.test(`${label} ${item.description}`));
         const code = given ? given.code : item.code;
-        const codeOk = code && (/^[A-Z]{0,3}\d+[A-Z]?$|^[A-Z]\d+(\.\d+)+$/.test(code) || EHS_CODE.test(code));
+        const codeOk = isTariffCode(code);
         const ehs = EHS_CODE.test(code || '') || (codeOk && SURGERY.test(label));
         const tariff = given ? given.tariff : item.tariff ?? (CGHS_CODE.test(code || '') ? 'CGHS' : ehs ? 'EHS' : null);
         // Days on the bill, hours on the site (oxygen 2225): 1 day = 24.
@@ -587,6 +589,6 @@ function daysBetween(fromIso, toIso) {
 
 module.exports = {
   buildTgnpdclClaim, buildTgnpdclPharmacy, pharmacyFromExcel, POUCH_RATE,
-  // TG GENCO (claims/tggenco.js) enters the same CGHS codes, one site row per code.
-  joinRepeatedLines, mergeByCode, daysBetween, CGHS_CODE, ROOM, ICU, DOCTOR, PHARMACY, IMPLANT,
+  // TG GENCO (claims/tggenco.js) enters the same codes, one site row per code.
+  joinRepeatedLines, mergeByCode, daysBetween, isTariffCode, CGHS_CODE, EHS_CODE, SURGERY, ROOM, ICU, DOCTOR, PHARMACY, IMPLANT,
 };

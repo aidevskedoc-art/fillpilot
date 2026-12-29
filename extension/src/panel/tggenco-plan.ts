@@ -1,8 +1,9 @@
 // TG GENCO "Hospital CC Billing App" site profile (SAP Fiori at erp.tggenco.com, #MEDHOSPBILL-manage):
 // the claim → the steps of each screen. Asked 2026-12-17; the client's answers the same day:
 //
-//   Investigation   (its own page) a row per CGHS code: Tariff Type CGHS, Bill No., Qty, OCode — the site
-//                   looks the code up and prices it. Doctor visits are CN002. Then the person presses Save All.
+//   Investigation   (its own page) a row per code: Tariff Type, Bill No., Qty, OCode — the site looks the
+//                   code up and prices it. Tariff Type goes by the hospital unit: CGHS at Hitech City, EHS at
+//                   the other three (2026-12-29). Under CGHS doctor visits are CN002. Then the person presses Save All.
 //   Room Rent       (dialog) Bill Number, a row per room type (No. of Days, Room Rent = days × rate), the
 //                   dialog's totals checked. Then the person presses Save and Continue.
 //   Pharmacy        (dialog) Bill Number and Hospital Amount. Then the person presses Save and Continue.
@@ -12,8 +13,14 @@
 // FillPilot opens each screen from its button, but never closes one: Save All, Save and Continue, Cancel,
 // Save As Draft and Submit are refused by the page agent whatever is asked.
 
-import type { TggencoClaim } from '../../../web/projects/shared/src/api-types';
+import type { TggencoClaim, TggencoTariff } from '../../../web/projects/shared/src/api-types';
 import type { PageAction } from '../../../web/projects/shared/src/page-contract';
+
+/** Tariff Type on Investigation, by the hospital unit's code (the client, 2026-12-29). */
+const UNIT_TARIFF: Record<string, TggencoTariff> = { HTC: 'CGHS', SMJ: 'EHS', SEC: 'EHS', MLK: 'EHS' };
+
+/** The unit's Tariff Type; null for a sign-in without a unit (the Main Admin), who says which. */
+export const tggencoTariff = (unit: string | null | undefined): TggencoTariff | null => (unit ? UNIT_TARIFF[unit] ?? null : null);
 
 /** The app on the internet (erp.tggenco.com), or inside TG GENCO's own network (*.sap.tggenco.com). */
 export function isTggencoHost(url: URL | null): boolean {
@@ -117,7 +124,7 @@ export function buildTggencoActions(claim: TggencoClaim, step: TggencoStep): Pag
       if (!rows.length) return [];
       actions.push({ type: 'tgOpen', screen: 'investigation', label: 'Open Investigation' });
       for (const r of rows) {
-        actions.push({ type: 'tgInvestigationRow', code: r.code!, qty: r.qty, billNo: claim.invoiceNo, billAmount: r.billAmount, label: `${r.code} × ${r.qty}` });
+        actions.push({ type: 'tgInvestigationRow', tariffType: claim.tariffType, code: r.code!, qty: r.qty, billNo: claim.invoiceNo, billAmount: r.billAmount, label: `${claim.tariffType} ${r.code} × ${r.qty}` });
       }
       return actions;
     }

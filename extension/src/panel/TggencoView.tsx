@@ -10,14 +10,14 @@
 
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { DragEvent } from 'react';
-import type { TggencoClaim } from '../../../web/projects/shared/src/api-types';
+import type { TggencoClaim, TggencoTariff } from '../../../web/projects/shared/src/api-types';
 import type { ActionResult, PageAction, PageIdentity, PageOutline } from '../../../web/projects/shared/src/page-contract';
 import { api, messageOf } from './api';
 import { tggencoChecked, tggencoSession } from './bill-session';
 import { BillChecks, ResultLine, useBillPdfs } from './CheckList';
 import { BoltIcon, CheckIcon, ShieldIcon, StopIcon, UploadIcon } from './Icons';
 import { ActiveTab, bridge } from './page-bridge';
-import { TGGENCO_PROBES, TggencoStep, buildTggencoActions, sameTggencoName, tggencoAuditLabel, tggencoCard, tggencoScreen } from './tggenco-plan';
+import { TGGENCO_PROBES, TggencoStep, buildTggencoActions, sameTggencoName, tggencoAuditLabel, tggencoCard, tggencoScreen, tggencoTariff } from './tggenco-plan';
 
 const KIND: Record<string, string> = {
   'yashoda-final-bill': 'final bill',
@@ -41,9 +41,11 @@ const digits = (s: string | null | undefined) => (s ?? '').replace(/\D+/g, '');
 const withoutNames = (outline: PageOutline | null): PageOutline | null =>
   outline && { ...outline, clickables: [], inner: outline.inner?.map((f) => ({ ...f, outline: { ...f.outline, clickables: [] } })) };
 
-export function TggencoView({ tab, onError }: { tab: ActiveTab; onError: (message: string) => void }) {
+/** unit: the signed-in person's hospital unit, which decides the Tariff Type; without one they choose it. */
+export function TggencoView({ tab, unit, onError }: { tab: ActiveTab; unit: string | null; onError: (message: string) => void }) {
   const input = useRef<HTMLInputElement>(null);
   const [claim, setClaim] = useState<TggencoClaim | null>(null);
+  const [chosenTariff, setChosenTariff] = useState<TggencoTariff | null>(null);
   const [reading, setReading] = useState<number | null>(null);
   const [over, setOver] = useState(false);
   /** The patient Hospital Billing Details show; undefined while looking. */
@@ -63,6 +65,8 @@ export function TggencoView({ tab, onError }: { tab: ActiveTab; onError: (messag
 
   const screen = tggencoScreen(tab.url);
   const card = tggencoCard(tab.url);
+  const unitTariff = tggencoTariff(unit);
+  const tariff = unitTariff ?? chosenTariff ?? claim?.tariffType ?? null;
   const billKey = claim ? `${claim.ipNo ?? ''}|${claim.invoiceNo ?? ''}` : '';
 
   useEffect(() => {
@@ -123,12 +127,17 @@ export function TggencoView({ tab, onError }: { tab: ActiveTab; onError: (messag
       return;
     }
     if (reading !== null || running) return;
+    if (!tariff) {
+      setNote('Choose the Tariff Type first — CGHS for Hitech City, EHS for the other units.');
+      if (input.current) input.current.value = '';
+      return;
+    }
     setNote('');
     setReading(0);
     const started = Date.now();
     const timer = window.setInterval(() => setReading(Math.round((Date.now() - started) / 1000)), 1000);
     try {
-      const fresh = await api.readTggencoBills(files);
+      const fresh = await api.readTggencoBills(files, tariff);
       await tggencoSession.save(fresh);
       pdfs.hold(files, fresh.documents);
       setClaim(fresh);
@@ -265,14 +274,14 @@ export function TggencoView({ tab, onError }: { tab: ActiveTab; onError: (messag
       case 'investigation':
         return (
           <>
-            <summary>{claim.investigations.filter((r) => !r.manual).length} row(s) · Bill No. {claim.invoiceNo ?? '—'} · Tariff Type CGHS</summary>
+            <summary>{claim.investigations.filter((r) => !r.manual).length} row(s) · Bill No. {claim.invoiceNo ?? '—'} · Tariff Type {claim.tariffType}</summary>
             {claim.investigations.filter((r) => !r.manual).map((r) => (
               <div key={`${r.code}`} className="small">
                 {r.code} × {r.qty} <span className="muted">— {r.description}{r.lines > 1 ? ` (${r.lines} lines)` : ''}, bill {rupees(r.billAmount)}</span>
                 {r.review && <span className="tag tag-warn">check</span>}
               </div>
             ))}
-            {manual.length > 0 && <div className="warn-line">✎ Yours (no CGHS code): {manual.map((r) => `${r.description} ${rupees(r.billAmount)}`).join('; ')}</div>}
+            {manual.length > 0 && <div className="warn-line">✎ Yours (no {claim.tariffType} code): {manual.map((r) => `${r.description} ${rupees(r.billAmount)}`).join('; ')}</div>}
           </>
         );
       case 'room':
@@ -302,6 +311,18 @@ export function TggencoView({ tab, onError }: { tab: ActiveTab; onError: (messag
         <div className="label">Hospital CC Billing · TG GENCO</div>
         <input ref={input} type="file" accept="application/pdf,.pdf" multiple hidden onChange={(e) => read(e.target.files)} />
 
+        {!claim && (unitTariff ? (
+          <div className="muted small">Investigation is entered as Tariff Type <span className="strong">{unitTariff}</span> — your unit is {unit}.</div>
+        ) : (
+          <label className="field">
+            Tariff Type on Investigation
+            <select className="input input-sm" value={chosenTariff ?? ''} disabled={isReading} onChange={(e) => setChosenTariff((e.target.value || null) as TggencoTariff | null)}>
+              <option value="">Choose…</option>
+              <option value="CGHS">CGHS — Hitech City</option>
+              <option value="EHS">EHS — Somajiguda, Secunderabad, Malakpet</option>
+            </select>
+          </label>
+        ))}
         {!claim && (
           <button type="button" className={`dropzone${over ? ' over' : ''}`} disabled={isReading} onClick={() => input.current?.click()} {...drop}>
             <span className="drop-icon"><UploadIcon size={18} /></span>
@@ -317,6 +338,7 @@ export function TggencoView({ tab, onError }: { tab: ActiveTab; onError: (messag
               <span className="chip">IP {claim.ipNo ?? '?'}</span>
               <span className="chip">Invoice {claim.invoiceNo ?? '?'}</span>
               <span className="chip">{rupees(claim.totals.billTotal)}</span>
+              <span className="chip">{claim.tariffType}</span>
             </div>
             <div className="muted small mt-sm">
               {claim.documents.filter((d) => !d.error).map((d) => `${KIND[d.docType ?? ''] ?? 'other PDF'}${d.pageCount ? ` · ${d.pageCount} p.` : ''}`).join('  +  ')}
