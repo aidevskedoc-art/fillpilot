@@ -5,7 +5,9 @@
 //   Investigation   one row per code: Tariff Type, Bill No. = the summary's invoice number, Qty,
 //                   OCode. The site looks the code up and works out Hosp Bill Amount itself.
 //                   Tariff Type goes by the hospital unit (the client, 2026-12-29): CGHS at Hitech
-//                   City; EHS at Somajiguda, Secunderabad and Malakpet. The panel says which.
+//                   City; EHS at Somajiguda, Secunderabad and Malakpet. The panel says which. EHS codes
+//                   are read by TGNPDCL's rules (the client, 2026-12-31): oxygen printed without a code
+//                   is 2225, and a line under several codes ("N1003+14A/NIMS") is a row for each.
 //                   Doctor fees go here too: under CGHS as CN002 with the visits as Qty (the bill
 //                   prints no code for them); under EHS the client has given no code yet, so
 //                   they are left for the person.
@@ -22,7 +24,7 @@
 const { normLabel } = require('../text/labels');
 const { addSummaryIssues } = require('./summary-issues');
 const {
-  joinRepeatedLines, mergeByCode, daysBetween, isTariffCode, CGHS_CODE, EHS_CODE, SURGERY, ROOM, ICU, DOCTOR, PHARMACY, IMPLANT,
+  joinRepeatedLines, mergeByCode, daysBetween, isTariffCode, CODES_WHEN_MISSING, CGHS_CODE, EHS_CODE, SURGERY, ROOM, ICU, DOCTOR, PHARMACY, IMPLANT,
 } = require('./tgnpdcl');
 
 const round2 = (n) => Math.round(n * 100) / 100;
@@ -184,13 +186,35 @@ function buildTggencoClaim({ final, summary, tariffType = 'CGHS' }) {
         }
 
         // Everything else: a code of the unit's Tariff Type on the Investigation screen.
-        const code = item.code;
-        const fits = Boolean(code) && fitsTariff(code, item.tariff, tariffType);
+        const ehs = tariffType === 'EHS';
+        // One line under several codes ("N1003+14A/NIMS"): a row for each, at its share of the line, marked to check (as on TGNPDCL).
+        if (ehs && !item.ownCode && item.codeParts?.length && item.codeParts.every((p) => p.amount != null && fitsTariff(p.code, item.tariff, tariffType))) {
+          const names = item.codeParts.map((p) => p.code).join(' and ');
+          for (const part of item.codeParts) {
+            rows.push({
+              code: part.code,
+              tariff: item.tariff ?? null,
+              description: item.description,
+              qty: item.qty || 1,
+              amountClaimed: part.amount,
+              lines: 1,
+              review: true,
+              manual: false,
+              notes: [`${item.code} on the bill is one line for ${names} — entered as ${part.code}: ${part.amount} of the line's ${item.amount}`, ...(part.note ? [part.note] : [])],
+            });
+          }
+          continue;
+        }
+        // No code printed, but the client gave an EHS one for this item (oxygen → 2225/COMM, as on TGNPDCL).
+        const given = ehs && !item.code ? CODES_WHEN_MISSING.find((c) => c.test.test(`${label} ${item.description}`)) : null;
+        const code = given ? given.code : item.code;
+        const mark = given ? given.tariff : item.tariff;
+        const fits = Boolean(code) && fitsTariff(code, mark, tariffType);
         // The list the code is from: its mark on the bill, else as its shape or its section tells (as on TGNPDCL).
         const ofEhs = EHS_CODE.test(code || '') || SURGERY.test(label);
         const row = {
           code,
-          tariff: !fits ? null : tariffType === 'CGHS' ? 'CGHS' : item.tariff ?? (ofEhs ? 'EHS' : null),
+          tariff: !fits ? null : tariffType === 'CGHS' ? 'CGHS' : mark ?? (ofEhs ? 'EHS' : null),
           description: item.description,
           qty: item.qty || 1,
           amountClaimed: item.amount,
@@ -216,6 +240,7 @@ function buildTggencoClaim({ final, summary, tariffType = 'CGHS' }) {
             ? `${code}${item.tariff ? `/${item.tariff}` : ''} is not ${tariffType === 'EHS' ? 'an EHS' : 'a CGHS'} code — this unit enters ${tariffType} codes; enter it yourself`
             : `"${item.codeRaw ?? code}" is not a tariff code — enter manually`);
         }
+        if (given) row.notes.push(`No code on the bill — ${given.code}, the client's code for ${given.item}`);
         if (!row.manual && HOURLY.has(`${code}|${row.tariff}`)) {
           if (/^day/i.test(item.unit || '')) {
             row.qty = round2(item.qty * 24);

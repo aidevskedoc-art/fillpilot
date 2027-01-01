@@ -590,5 +590,5 @@ function daysBetween(fromIso, toIso) {
 module.exports = {
   buildTgnpdclClaim, buildTgnpdclPharmacy, pharmacyFromExcel, POUCH_RATE,
   // TG GENCO (claims/tggenco.js) enters the same codes, one site row per code.
-  joinRepeatedLines, mergeByCode, daysBetween, isTariffCode, CGHS_CODE, EHS_CODE, SURGERY, ROOM, ICU, DOCTOR, PHARMACY, IMPLANT,
+  joinRepeatedLines, mergeByCode, daysBetween, isTariffCode, CODES_WHEN_MISSING, CGHS_CODE, EHS_CODE, SURGERY, ROOM, ICU, DOCTOR, PHARMACY, IMPLANT,
 };

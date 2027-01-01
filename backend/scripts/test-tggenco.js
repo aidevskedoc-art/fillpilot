@@ -3,6 +3,7 @@
 const { check, checkTrue, done } = require('./lib/check');
 const { parseFinalBill, parseSummaryBill } = require('../src/extraction/formats/yashoda');
 const { buildTggencoClaim, siteDate, roomTypeOf, TARIFF_TYPES } = require('../src/claims/tggenco');
+const { buildTgnpdclClaim } = require('../src/claims/tgnpdcl');
 
 const L = (y, ...segs) => ({ y, h: 8, text: segs.map((s) => s[1]).join(' | '), segments: segs.map(([x0, text]) => ({ x0, x1: x0 + 50, text })) });
 
@@ -142,6 +143,30 @@ checkTrue('EHS: what is left is said as EHS, and doctor visits are never entered
 check('EHS: rooms as before; left = what the person enters', [ehsClaim.rooms.map((r) => [r.roomType, r.days]), ehsClaim.totals.left], [[['Semi-Private Ward', 2]], 2800]);
 check('the same bill for CGHS: only its CGHS code and the doctor visits', buildTggencoClaim({ final: ehsFinal, summary: ehsSummary }).investigations.filter((r) => !r.manual).map((r) => [r.code, r.qty]),
   [['MG038', 1], ['CN002', 2]]);
+
+// EHS codes by TGNPDCL's rules (the client, 2026-12-31): oxygen without a code is 2225 in hours; "N1003+14A/NIMS" is a row per code.
+const asTgnpdcl = finalLines([
+  L(780, [10, '1. LABORATORY']),
+  L(775, [50, 'APTT'], [300, '3 Time(s) X 270.00'], [420, '41A/NIMS'], [510, '810.00']),
+  L(770, [50, 'POCT ABG ANALYSIS'], [420, 'N1003+14A/NIMS'], [510, '555.00']),
+  L(765, [50, 'POCT ABG ANALYSIS'], [420, 'N1003+14A/NIMS'], [510, '555.00']),
+  L(760, [370, 'Sub Total...'], [510, '1,920.00']),
+  L(755, [10, '2. OXYGEN']),
+  L(750, [50, 'OXYGEN'], [300, '2 Day(s) X 3,240.00'], [510, '6,480.00']),
+  L(745, [370, 'Sub Total...'], [510, '6,480.00']),
+  L(740, [370, 'Grand Total...'], [510, '8,400.00']),
+]);
+const asTgnpdclEhs = buildTggencoClaim({ final: asTgnpdcl, tariffType: 'EHS' });
+const tgnpdclRows = buildTgnpdclClaim({ final: asTgnpdcl }).tabs.investigations.items;
+check('EHS as on TGNPDCL: oxygen without a code is 2225 by the hour, a combined code a row per code marked to check',
+  asTgnpdclEhs.investigations.map((r) => [r.code, r.qty, r.manual, r.review]),
+  [['41A', 3, false, false], ['N1003', 2, false, true], ['14A', 2, false, true], ['2225', 48, false, false]]);
+const codeRow = (code, qty, amount) => `${code} x ${qty} = ${amount}`;
+check('EHS: the same codes, quantities and amounts as TGNPDCL enters, and nothing left over',
+  [asTgnpdclEhs.investigations.map((r) => codeRow(r.code, r.qty, r.billAmount)), asTgnpdclEhs.totals.left],
+  [tgnpdclRows.map((r) => codeRow(r.code, r.qty, r.amountClaimed)), 0]);
+check('CGHS is not touched by it: oxygen without a code and a combined code are left for the person',
+  buildTggencoClaim({ final: asTgnpdcl }).investigations.map((r) => [r.code, r.manual]), [['41A', true], ['N1003+14A', true], [null, true]]);
 
 const noSummary = buildTggencoClaim({ final });
 check('no summary: no invoice or dates; pharmacy from the final bill', [noSummary.invoiceNo, noSummary.dischargeDate, noSummary.pharmacy],
